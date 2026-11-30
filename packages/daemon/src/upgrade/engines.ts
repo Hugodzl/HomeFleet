@@ -42,7 +42,15 @@ class RangeSyntaxError extends Error {}
 const PARTIAL = /^v?(\*|x|X|\d+)(?:\.(\*|x|X|\d+)(?:\.(\*|x|X|\d+))?)?$/;
 const OPERATOR = /^(<=|>=|<|>|=|~|\^)?(.*)$/;
 const HYPHEN = /^(\S+)\s+-\s+(\S+)$/;
-const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+/**
+ * The running Node, as `process.versions.node`. A pre-release or nightly
+ * build adds a `-…` (and maybe `+…`) suffix, e.g. `24.0.0-rc.1` or
+ * `25.0.0-nightly2026…`; it is dropped and the build judged by its X.Y.Z.
+ * (So `22.12.0-rc.1` passes `>=22.12.0`, where strict semver would not: a
+ * release candidate of a supported line runs the release.)
+ */
+const VERSION =
+  /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 function parsePartial(text: string): Partial {
   if (text === "") {
@@ -208,8 +216,9 @@ function holds(version: Version, { op, version: bound }: Comparator): boolean {
 }
 
 /**
- * Whether Node `version` (X.Y.Z, as `process.versions.node`) satisfies the
- * npm range `range`. Throws on a range outside the supported grammar.
+ * Whether Node `version` (X.Y.Z, as `process.versions.node`; a pre-release
+ * or build suffix is ignored) satisfies the npm range `range`. Throws on a
+ * range outside the supported grammar.
  */
 export function satisfiesNodeRange(version: string, range: string): boolean {
   const match = VERSION.exec(version);

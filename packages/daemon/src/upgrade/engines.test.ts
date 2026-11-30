@@ -77,6 +77,35 @@ describe("satisfiesNodeRange", () => {
     expect(satisfiesNodeRange(version, range)).toBe(expected);
   });
 
+  // A pre-release or nightly Node build reports e.g. "24.0.0-rc.1" in
+  // process.versions.node; it is judged by its X.Y.Z, not refused as unreadable.
+  test.each([
+    ["24.0.0-rc.1", true],
+    ["22.12.0-rc.2", true],
+    ["20.11.0-rc.1", false],
+    ["22.11.0-rc.3", false],
+    ["25.0.0-nightly20260601abc123def0", true],
+    ["24.0.0-v8-canary20260115f00dfeed", true],
+    ["20.18.0-nightly20241001deadbeef12", false],
+    ["21.7.0-nightly20240301cafe0123ab", false],
+    ["22.12.0+build.7", true],
+    ["20.11.1+build.7", false],
+  ])(
+    "pre-release Node %s against the real floor is %s",
+    (version, expected) => {
+      expect(satisfiesNodeRange(version, "^20.19.0 || >=22.12.0")).toBe(
+        expected,
+      );
+    },
+  );
+
+  test.each(["", "22", "22.12", "v22.12.0", "22.12.0-", "abc", "22.12.0 "])(
+    "throws on the running Node %j it cannot read",
+    (version) => {
+      expect(() => satisfiesNodeRange(version, ">=20")).toThrow();
+    },
+  );
+
   test.each([
     ">=20.0.0-rc.1",
     "^20.1.0+build",
@@ -118,6 +147,25 @@ describe("checkNodeEngines", () => {
         nodeVersion: "22.12.0",
       }),
     ).toBeUndefined();
+  });
+
+  test("judges a pre-release Node by its X.Y.Z, and names the full version on a refusal", () => {
+    const packageJson = { engines: { node: "^20.19.0 || >=22.12.0" } };
+    expect(
+      checkNodeEngines({
+        version: "0.8.1",
+        packageJson,
+        nodeVersion: "24.0.0-rc.1",
+      }),
+    ).toBeUndefined();
+    const refusal = checkNodeEngines({
+      version: "0.8.1",
+      packageJson,
+      nodeVersion: "20.18.0-nightly20241001deadbeef12",
+    });
+    expect(refusal?.code).toBe("node-engines");
+    expect(refusal?.message).toContain("needs Node");
+    expect(refusal?.message).toContain("20.18.0-nightly20241001deadbeef12");
   });
 
   test("refuses an old Node with the range, the running version and what to do", () => {
