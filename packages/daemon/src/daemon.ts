@@ -58,6 +58,7 @@ import { HfpClient, type PairTarget } from "./transport/client.js";
 import { NodeServer } from "./transport/server.js";
 import { TrustStore } from "./trust/trust-store.js";
 import { createAvailableUpgrade } from "./upgrade/available-upgrade.js";
+import { pruneReleaseCache } from "./upgrade/cache-prune.js";
 import {
   UpgradeCoordinator,
   type UpgradeCoordinatorOptions,
@@ -565,6 +566,17 @@ export class Daemon {
     // before launching us, and only a record for our own version counts
     // (a manual npm i -g of another version leaves a stale one).
     const releaseSha256 = readInstalledReleaseSync(dataDir, this.daemonVersion);
+    // Prune the release cache to the running release (and what the
+    // updater's state points into) HERE, before the LAN server, the upgrade
+    // routes, the coordinator and the control API exist: nothing can be
+    // preparing, serving or about to install an entry yet. Best effort and
+    // never throws; see upgrade/cache-prune.ts.
+    await pruneReleaseCache({
+      upgradesDir: upgradesDir(dataDir),
+      runningVersion: this.daemonVersion,
+      ...(releaseSha256 !== undefined ? { runningSha256: releaseSha256 } : {}),
+      log: this.onDiagnostic,
+    });
     const nodeInfoProvider = createNodeInfoProvider({
       deviceId: identity.deviceId,
       config,
