@@ -10,7 +10,9 @@
  * pushed copy never mistakes it for the final release. Downloads land in a
  * `staging-*` dir and are renamed into place only once they verify, so the
  * cache only ever holds files that passed `verifyRelease` (the tarball route
- * serves from it). Legacy `upgrades/<version>/` dirs are ignored.
+ * serves from it). Legacy `upgrades/<version>/` dirs are ignored here and
+ * deleted at boot by ./cache-prune.ts, which also prunes entries other than
+ * the running release; {@link whenCacheIdle} keeps it apart from prepares.
  */
 import { randomUUID } from "node:crypto";
 import {
