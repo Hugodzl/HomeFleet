@@ -490,7 +490,14 @@ async function moveIntoPlace(
         );
         return existing;
       }
-      await withRetry(() => discardDir(upgradesDir, target));
+      await withRetry(() => discardDir(upgradesDir, target)).catch(
+        (error: unknown) => {
+          // Gone already: another prepare moved it aside first.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+          }
+        },
+      );
     }
     try {
       await withRetry(() => rename(staging, target));

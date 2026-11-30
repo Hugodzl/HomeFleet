@@ -109,12 +109,14 @@ async function prune(
     };
 
     const root = path.join(upgradesDir, RELEASES_DIRNAME);
+    const kept: string[] = [];
     for (const name of await list(root)) {
       if (!SHA256_HEX.test(name)) {
         continue;
       }
       const dir = path.join(root, name);
       if (pins.has(dir) || (await keepEntry(dir, name, options))) {
+        kept.push(`${RELEASES_DIRNAME}/${name.slice(0, 12)}`);
         continue;
       }
       await remove(dir);
@@ -128,6 +130,11 @@ async function prune(
       } else if (isSemver(name) && !pins.has(dir) && (await isDir(dir))) {
         await remove(dir);
       }
+    }
+    if (report.removed.length > 0) {
+      log(
+        `release cache pruned: removed ${report.removed.length} dirs, kept ${kept.length > 0 ? kept.join(", ") : "none"}`,
+      );
     }
   } catch (error) {
     log(`release cache pruning stopped: ${codeOf(error)}`);

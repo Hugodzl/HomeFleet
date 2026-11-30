@@ -102,6 +102,27 @@ describe("keep rules", () => {
     );
   });
 
+  test("logs one line saying what was removed, and nothing when nothing was", async () => {
+    const { upgradesDir } = await setup();
+    await entry(upgradesDir, A, "0.8.1");
+    await entry(upgradesDir, B, "0.8.0");
+    await legacy(upgradesDir, "0.7.0");
+    const lines: string[] = [];
+    const options = {
+      upgradesDir,
+      runningVersion: "0.8.1",
+      runningSha256: A,
+      log: (line: string) => lines.push(line),
+    };
+    await pruneReleaseCache(options);
+    expect(lines).toEqual([
+      `release cache pruned: removed 2 dirs, kept releases/${A.slice(0, 12)}`,
+    ]);
+    lines.length = 0;
+    await pruneReleaseCache(options);
+    expect(lines).toEqual([]);
+  });
+
   test("with the running hash unknown, keeps every entry of the running version", async () => {
     const { upgradesDir } = await setup();
     await entry(upgradesDir, A, "0.8.1");
