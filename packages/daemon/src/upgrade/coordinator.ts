@@ -11,8 +11,9 @@
  * method; they add peers, not a second code path.
  *
  * Only one run may be in flight per process: the download alone can take
- * tens of seconds, and two runs would race on upgrades/<v>/ (prepareRelease
- * clears it per attempt) before either reaches the lock file. So every run —
+ * tens of seconds, and two runs would each cache a target and a rollback
+ * copy (`upgrades/releases/<sha256>/`, see ./prepare.ts) and race to write
+ * the updater's state before either reaches the lock file. So every run —
  * local or pushed — claims `pending` synchronously before its first await,
  * and on success hands over to `inProgress` before letting go of it.
  */

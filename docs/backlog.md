@@ -326,6 +326,23 @@ Deferred from PR 2 (release candidates):
   failed pre-push hello, a v0.7.0 peer's starting version is unknown, so
   coming back on the target without a hash is not counted as done.
 
+From the PR 42 review (release cache pruning):
+
+- **Pruning pins compare paths by spelling** (F2): the pins come from
+  `tarballPath`/`rollbackTarballPath` through `path.relative`. If the
+  state names the cache through another spelling of the data dir (a
+  junction or symlink alias), the pin misses and the rollback entry is
+  deleted. Confirmed on Windows with a junction; no real trigger found (the
+  old daemon, the updater and the new daemon resolve `dataDir` the same
+  way). Fix: also pin `releases/<toSha256>` and `releases/<fromSha256>` from
+  the hashes the state already records.
+- **A forward clock jump can make a fresh lock look stale** (F3): with an
+  unreadable state, a jump of more than `STALE_LOCK_MS` (10 min) lets a
+  prune run with no pins under a live updater. Practically unreachable: the
+  state is written before the updater spawns, so an unreadable one is a
+  partial write and no updater ran. A backward jump is safe (the prune is
+  skipped).
+
 ## Known technical debt (from v0.1)
 
 Carried over from the [v0.1 release-polish devlog](../devlog/2026-07-09-v01-release-polish.md).
