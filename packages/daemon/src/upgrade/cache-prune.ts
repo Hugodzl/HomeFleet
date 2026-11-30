@@ -1,7 +1,9 @@
 /**
  * Prunes the release cache (`upgrades/releases/<sha256>/`, see ./prepare.ts)
  * and deletes legacy pre-0.8 `upgrades/<X.Y.Z>/` dirs. Runs once at daemon
- * boot (daemon.ts), before any server, route or rollout exists.
+ * boot (daemon.ts), right after the HFP port is bound (the bind is the
+ * instance lock: a second daemon on this data dir fails there first) and
+ * before the upgrade routes, the coordinator or a rollout exist.
  *
  * Kept:
  * - The running release: the entry named by `installed-release.json`'s hash
