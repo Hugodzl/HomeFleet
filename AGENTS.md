@@ -37,9 +37,10 @@ Hugo decides which findings to fix and whether to merge. Deferred findings go
 into [`docs/backlog.md`](docs/backlog.md), not only into chat.
 
 **Why:** PR 22 (`homefleet daemon`) had green CI on Ubuntu and Windows and
-1332 passing tests, and the review still found two must-fix bugs: the same
-request twice, a check-then-act race, and a reused pid. Nobody had written a
-test for those scenarios. A re-review then caught gaps the fixes had left
+1332 passing tests, and the review still found two must-fix bugs and a
+should-fix, in scenarios nobody had written a test for: the same request
+twice, a check enforced only in the CLI, and a reused pid. A re-review then
+caught gaps the fixes had left
 ([devlog 026](devlog/2026-11-08-daemon-command.md)).
 
 ## 2. Release flow
