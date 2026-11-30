@@ -271,6 +271,25 @@ not yet scheduled.
     (`NodeInfo` carries no Node version), so a too-old peer still shows
     "will upgrade" until it is pushed.
 
+Deferred from the PR 43 review (the `engines.node` check):
+
+- **Duplicate `package/package.json` in the tarball**
+  (`packages/daemon/src/upgrade/engines.ts`, `readTarballPackageJson`): the
+  check reads the first copy, npm installs the last. Only matters for a
+  signed tarball that has duplicates. Fix: use the last match, or refuse a
+  tarball with duplicates.
+- **Malformed `engines` values** (`checkNodeEngines`): `engines: null`, a
+  string or an array is refused as unreadable, while npm ignores them. Fix:
+  treat any non-object `engines` as "no `engines.node`".
+- **`upgrade --check` doesn't check the Node range**
+  (`packages/daemon/src/upgrade/coordinator.ts`, the check path): it reports
+  an upgrade as available, and the upgrade itself is then refused
+  `node-engines`. Fix: fetch and check before saying "available", or say
+  "available, needs Node X".
+- **Missing test:** a busy node, or a source checkout, on an old Node keeps
+  its own refusal message rather than the Node one. The code is right today
+  (the guards run before the Node check); only the test is missing.
+
 Deferred from PR 2 (release candidates):
 
 - **Release cache pruning:** `upgrades/releases/<sha256>/` keeps every

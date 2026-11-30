@@ -832,7 +832,13 @@ queued ---> running +-----------> failed
 - Within a major version, revisions only make backward-compatible changes:
   new optional fields, new `JobParams` variants, new event types. Receivers
   MUST ignore unknown fields and MUST NOT send fields not defined in their
-  protocol version. A worker receiving an unknown `JobParams` variant
+  protocol version, with one exception: an optional, additive status field
+  that only reports state, that older receivers ignore, whose absence leaves
+  a newer receiver behaving as it did before the field existed, and that is
+  listed with its daemon version in the changelog below, MAY be added
+  within a protocol version without a bump.
+  It counts as defined in that version from the daemon release that adds it.
+  A worker receiving an unknown `JobParams` variant
   rejects it with `UNSUPPORTED_JOB_TYPE`; `INVALID_REQUEST` covers otherwise
   malformed bodies.
 - Breaking changes bump the major version and therefore the path prefix.
@@ -844,9 +850,9 @@ queued ---> running +-----------> failed
 - 0.5.0: release candidates — `UpgradeRequest.candidate` and
   `NodeInfo.releaseSha256` — additive. A pre-0.5 receiver strips
   `candidate` and refuses a same-version push as not newer.
-  Daemon v0.8.1 adds the optional `LastUpgrade.code` without a version bump
-  (still 0.5.0): it is additive, and an older receiver strips it and sees a
-  plain `failed` record.
+- 0.5.0, daemon v0.8.1: `LastUpgrade.code`, an optional status field added
+  without a version bump (the exception under Versioning above). An older
+  receiver strips it and sees a plain `failed` record.
 
 ## Security Considerations
 
