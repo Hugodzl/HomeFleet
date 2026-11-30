@@ -129,7 +129,7 @@ What a node advertises about itself during `hello` and pairing.
 | `maxConcurrentJobs` | integer ≥ 1                             |                                                |
 | `activeJobs`        | integer ≥ 0                             |                                                |
 | `upgrade`           | `{ allowRemote: boolean }`              | Optional. Whether this node accepts pushed upgrades; absent on pre-0.4 peers |
-| `lastUpgrade`       | `{ version, outcome, reason?, at }`     | Optional. Latest self-upgrade: `outcome` is `"succeeded" \| "rolled-back" \| "failed"`, `at` an ISO 8601 UTC string |
+| `lastUpgrade`       | `{ version, outcome, reason?, code?, at }` | Optional. Latest self-upgrade: `outcome` is `"succeeded" \| "rolled-back" \| "failed"`, `at` an ISO 8601 UTC string; `code` (any string, absent before daemon v0.8.1) names why a `failed` outcome failed, e.g. `"node-engines"` |
 | `releaseSha256`     | string                                  | Optional. sha256 (64 lower-case hex) of the release tarball this node runs; absent when unknown (pre-0.5 peers, or a node installed outside `homefleet upgrade`) |
 
 `ModelInfo` is `{ id: string, label?: string, contextWindow?: integer ≥ 1,
@@ -661,6 +661,14 @@ Refusals use `HfpError`:
 | 422  | `UPGRADE_REJECTED` | Bad signature or a failed guard; `details: { reason }` names the upgrade error code |
 | 409  | `UPGRADE_BUSY`     | An upgrade is already in progress, or jobs are running       |
 
+Some refusals can only be decided once the tarball is fetched and verified,
+after the `202`. A receiver whose Node is outside the `engines.node` range in
+the tarball's own `package.json` installs nothing and records
+`lastUpgrade: { outcome: "failed", code: "node-engines", reason }`; a sender
+SHOULD report that node as refused and continue, since the release is not
+at fault. Any other fresh `failed` or `rolled-back` record for the pushed
+version SHOULD stop a rollout.
+
 A `candidate` push of the exact bytes the receiver already runs is refused
 `422 UPGRADE_REJECTED` with `details: { reason: "same-release" }` and the
 message "already running these bytes"; a sender SHOULD count that node as
@@ -836,6 +844,9 @@ queued ---> running +-----------> failed
 - 0.5.0: release candidates — `UpgradeRequest.candidate` and
   `NodeInfo.releaseSha256` — additive. A pre-0.5 receiver strips
   `candidate` and refuses a same-version push as not newer.
+  Daemon v0.8.1 adds the optional `LastUpgrade.code` without a version bump
+  (still 0.5.0): it is additive, and an older receiver strips it and sees a
+  plain `failed` record.
 
 ## Security Considerations
 

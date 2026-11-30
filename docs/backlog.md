@@ -262,10 +262,14 @@ not yet scheduled.
 - **`pnpm release:prep X.Y.Z`:** one script for the four-place version bump.
 - **OpenSSF Scorecard run:** explain the expected ceiling for a solo repo
   rather than chase it.
-- **`upgrade` checks the Node version first:** refuse a release whose
-  `engines.node` the running Node doesn't satisfy, with a clear message,
-  before installing. npm only warns on `engines`. Found when
-  `@peculiar/x509` 3 raised the floor to `^20.19.0 || >=22.12.0`.
+- ~~**`upgrade` checks the Node version first:**~~ **shipped in v0.8.1.**
+  Every node reads `engines.node` from the verified tarball's `package.json`
+  and refuses (`node-engines`) before installing; a refusing peer is listed
+  as refused and the rollout continues. Found when `@peculiar/x509` 3 raised
+  the floor to `^20.19.0 || >=22.12.0`.
+  - Follow-up: the dashboard's pre-rollout plan cannot predict this refusal
+    (`NodeInfo` carries no Node version), so a too-old peer still shows
+    "will upgrade" until it is pushed.
 
 Deferred from PR 2 (release candidates):
 

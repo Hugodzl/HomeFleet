@@ -24,7 +24,7 @@ import { UpgradeError } from "./errors.js";
 const gunzipAsync = promisify(gunzip);
 
 /** A release tarball is a few MB; anything near this is not one. */
-const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 128 * 1024 * 1024;
 const MAX_RANGE_LENGTH = 256;
 const PACKAGE_JSON = "package/package.json";
 
