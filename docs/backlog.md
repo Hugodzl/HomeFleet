@@ -253,9 +253,10 @@ after the 413 was written" in the test.
 Proposed in [the release-candidates design](specs/2026-11-12-release-candidates-design.md),
 not yet scheduled.
 
-- **Root `AGENTS.md`:** make the agent working rules visible in the repo
-  (independent review, release flow, rig safety). Today they live in Hugo's
-  private Claude memory.
+- ~~**Root `AGENTS.md`**~~ **done (2026-11-30):** the agent working rules
+  (independent review, release flow, rig safety, single-machine testability)
+  are in [`AGENTS.md`](../AGENTS.md) instead of only in Hugo's private Claude
+  memory.
 - **Mutation testing** (e.g. Stryker), non-blocking, on `upgrade/` and the
   auth code, reported per PR. Agents write both the code and its tests, so
   coverage alone proves little.
