@@ -246,9 +246,14 @@ export function prepareRelease(
   if (existing !== undefined) {
     return existing;
   }
-  const run = prepareReleaseOnce(options).finally(() => {
-    inFlight.delete(key);
-  });
+  // Registered in inFlight synchronously, so a prune starting from now on
+  // sees it; one already running is waited for.
+  const prune = pruning.get(path.resolve(options.upgradesDir));
+  const run = (prune ?? Promise.resolve())
+    .then(() => prepareReleaseOnce(options))
+    .finally(() => {
+      inFlight.delete(key);
+    });
   inFlight.set(key, run);
   return run;
 }
@@ -272,6 +277,62 @@ async function withRetry<T>(op: () => Promise<T>): Promise<T> {
       }
       await sleep(100);
     }
+  }
+}
+
+export const DISCARD_PREFIX = "discard-";
+
+/** Recursive delete, retried while Windows briefly locks a file. */
+export async function removeDir(dir: string): Promise<void> {
+  await withRetry(() => rm(dir, { recursive: true, force: true }));
+}
+
+/**
+ * Removes a cache dir by first renaming it to `<upgradesDir>/discard-*`, so
+ * it disappears whole: a crash or a locked file never leaves a half-deleted
+ * entry behind. Throws when the rename fails (the dir is then untouched);
+ * a failed delete of the renamed copy is left for the next prune.
+ */
+export async function discardDir(
+  upgradesDir: string,
+  dir: string,
+): Promise<void> {
+  const aside = path.join(upgradesDir, `${DISCARD_PREFIX}${randomUUID()}`);
+  await rename(dir, aside);
+  await removeDir(aside).catch(() => undefined);
+}
+
+/**
+ * The one in-process lock between pruning and prepares, per cache
+ * (resolved `upgradesDir`): a running prune's promise. Prepares wait for
+ * it; see {@link whenCacheIdle}.
+ */
+const pruning = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `fn` (pruning) with the cache to itself: undefined, without running
+ * it, when a prepare or another prune of this cache is in flight. A prepare
+ * started meanwhile waits for `fn` to finish. The check and the claim
+ * happen synchronously, before the first await.
+ */
+export async function whenCacheIdle<T>(
+  upgradesDir: string,
+  fn: () => Promise<T>,
+): Promise<T | undefined> {
+  const dir = path.resolve(upgradesDir);
+  const preparing = [...inFlight.keys()].some((key) =>
+    key.startsWith(`${dir}|`),
+  );
+  if (preparing || pruning.has(dir)) {
+    return undefined;
+  }
+  const run = fn();
+  const settled = run.catch(() => undefined);
+  pruning.set(dir, settled);
+  try {
+    return await run;
+  } finally {
+    pruning.delete(dir);
   }
 }
 
@@ -372,6 +433,7 @@ async function prepareReleaseOnce(
   try {
     await writeTags(staging, tag !== undefined ? [tag] : []);
     const entry = await moveIntoPlace(
+      upgradesDir,
       staging,
       path.join(releasesDir(upgradesDir), result.manifest.sha256),
       version,
@@ -393,12 +455,20 @@ async function prepareReleaseOnce(
   }
 }
 
+/** How long before re-verifying an existing entry that just failed once. */
+const REVERIFY_DELAY_MS = 200;
+
 /**
  * Renames the verified staging dir to its entry. If the entry already exists
  * (another prepare of the same bytes won), keep it when it verifies and drop
- * the staging copy; replace it once when it does not.
+ * the staging copy. An updater's state may already point into it, so a
+ * failed check is retried once (a fresh file is often briefly locked by
+ * antivirus) and only then is the entry replaced: moved aside whole, never
+ * deleted in place. One that cannot even be moved is left as it is and this
+ * prepare fails.
  */
 async function moveIntoPlace(
+  upgradesDir: string,
   staging: string,
   target: string,
   version: string,
@@ -407,14 +477,18 @@ async function moveIntoPlace(
   await mkdir(path.dirname(target), { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     if (await exists(target)) {
-      const existing = await verifyEntry(target, version, publicKeys);
+      const existing =
+        (await verifyEntry(target, version, publicKeys)) ??
+        (await sleep(REVERIFY_DELAY_MS).then(() =>
+          verifyEntry(target, version, publicKeys),
+        ));
       if (existing !== undefined) {
         await rm(staging, { recursive: true, force: true }).catch(
           () => undefined,
         );
         return existing;
       }
-      await withRetry(() => rm(target, { recursive: true, force: true }));
+      await withRetry(() => discardDir(upgradesDir, target));
     }
     try {
       await withRetry(() => rename(staging, target));
