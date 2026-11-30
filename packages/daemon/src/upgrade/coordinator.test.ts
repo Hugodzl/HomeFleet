@@ -909,3 +909,106 @@ test("a plain push caches the pushed bytes without the final tag", async () => {
     ]),
   ).toBeUndefined();
 });
+
+// --- engines.node (the release's own Node range) ---
+
+const OLD_NODE_RUNTIME = {
+  pid: 4242,
+  execPath: "/usr/bin/node",
+  argv: ["/usr/bin/node", INSTALLED_ENTRY],
+  platform: "linux" as const,
+  nodeVersion: "20.11.1",
+};
+const FLOOR = "^20.19.0 || >=22.12.0";
+
+test("engines.node excludes this Node → node-engines after verifying, nothing installed, the cache entry stays", async () => {
+  const { root, origin, keys, coordinator, spawned, shutdowns } = await setup({
+    runtime: OLD_NODE_RUNTIME,
+  });
+  await writeSignedRelease(origin, "0.5.1", keys, { engines: FLOOR });
+
+  const error = (await coordinator
+    .upgradeSelf({})
+    .catch((e: unknown) => e)) as UpgradeError;
+  expect(error).toBeInstanceOf(UpgradeError);
+  expect(error.code).toBe("node-engines");
+  expect(error.message).toContain(FLOOR);
+  expect(error.message).toContain("20.11.1");
+  expect(spawned).toEqual([]);
+  expect(shutdowns).toEqual([]);
+  const dir = upgradesDir(root);
+  await expect(stat(path.join(dir, STATE_FILE))).rejects.toThrow();
+  await expect(stat(path.join(dir, "upgrade.lock"))).rejects.toThrow();
+  expect(
+    await readVerifiedCache(dir, { version: "0.5.1" }, [keys.publicKey]),
+  ).toBeDefined();
+  // A refused local upgrade writes no lastUpgrade record and frees the node.
+  expect(readUpgradeResultSync(root)).toBeUndefined();
+  expect(coordinator.busy).toBe(false);
+});
+
+test("engines.node this Node satisfies → upgrades", async () => {
+  const { origin, keys, coordinator, spawned } = await setup({
+    runtime: { ...OLD_NODE_RUNTIME, nodeVersion: "22.12.0" },
+  });
+  await writeSignedRelease(origin, "0.5.1", keys, { engines: FLOOR });
+  await expect(coordinator.upgradeSelf({})).resolves.toMatchObject({
+    to: "0.5.1",
+  });
+  expect(spawned).toHaveLength(1);
+});
+
+test("a candidate install checks engines.node too", async () => {
+  const { origin, keys, coordinator, spawned } = await setup({
+    runtime: OLD_NODE_RUNTIME,
+  });
+  await writeSignedRelease(origin, "0.5.1", keys, { engines: FLOOR });
+  expect(
+    await codeOf(coordinator.upgradeSelf({ candidate: { tag: "v0.5.1" } })),
+  ).toBe("node-engines");
+  expect(spawned).toEqual([]);
+});
+
+test("unverified bytes are refused as verify-failed, never read for engines.node", async () => {
+  const { origin, keys, coordinator } = await setup({
+    runtime: OLD_NODE_RUNTIME,
+    publicKeys: [makeTestKeys().publicKey],
+  });
+  await writeSignedRelease(origin, "0.5.1", keys, { engines: FLOOR });
+  expect(await codeOf(coordinator.upgradeSelf({}))).toBe("verify-failed");
+});
+
+test("a pushed release whose engines.node excludes this Node: accepted, then recorded failed with code node-engines, nothing installed", async () => {
+  const { root, origin, keys, coordinator, spawned } = await setup(
+    { runtime: OLD_NODE_RUNTIME, allowRemote: true, resolvePeer: () => PEER },
+    ["0.5.0"],
+  );
+  const pushed = `${origin}-pushed`;
+  const release = await writeSignedRelease(pushed, "0.5.1", keys, {
+    engines: FLOOR,
+  });
+  const { client, fetched } = fakeClient(pushed);
+  await expect(
+    coordinator.acceptRemote({
+      request: {
+        version: "0.5.1",
+        manifest: release.manifestBytes.toString("base64"),
+        signature: release.signature,
+      },
+      requesterDeviceId: "peer-1",
+      client,
+    }),
+  ).resolves.toEqual({ version: "0.5.1" });
+  await vi.waitFor(() =>
+    expect(readUpgradeResultSync(root)).toMatchObject({
+      from: "0.5.0",
+      to: "0.5.1",
+      outcome: "failed",
+      code: "node-engines",
+      reason: expect.stringContaining("20.11.1"),
+    }),
+  );
+  expect(fetched).toEqual(["0.5.1"]);
+  expect(spawned).toEqual([]);
+  await vi.waitFor(() => expect(coordinator.busy).toBe(false));
+});

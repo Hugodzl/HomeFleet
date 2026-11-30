@@ -21,6 +21,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { UpgradeRequest as HfpUpgradeRequest } from "@homefleet/protocol";
 import type { HfpClient, HfpTarget } from "../transport/client.js";
+import { checkReleaseNodeEngines } from "./engines.js";
 import { UpgradeError } from "./errors.js";
 import {
   acquireLock,
@@ -86,6 +87,8 @@ export interface UpgradeRuntime {
   execPath: string;
   argv: readonly string[];
   platform: NodeJS.Platform;
+  /** The running Node (`process.versions.node`); checked against `engines.node`. */
+  nodeVersion?: string;
 }
 
 export interface UpgradeCoordinatorOptions {
@@ -248,6 +251,15 @@ export class UpgradeCoordinator {
     });
     if (refusal !== undefined) {
       throw refusal;
+    }
+    // Only now: the tarball has passed verifyRelease, so its package.json is
+    // the release's own word on the Node it needs. npm i -g would only warn.
+    const engines = await checkReleaseNodeEngines(
+      prepared,
+      runtime.nodeVersion ?? process.versions.node,
+    );
+    if (engines !== undefined) {
+      throw engines;
     }
     const rollback = await this.prepareRollback(dir, from, to, rollbackSource);
 
@@ -468,6 +480,9 @@ export class UpgradeCoordinator {
           to: version,
           outcome: "failed",
           reason: error instanceof Error ? error.message : String(error),
+          // Lets the requester's rollout tell a refusal of this node
+          // (node-engines) from a release that failed.
+          ...(error instanceof UpgradeError ? { code: error.code } : {}),
           at: Date.now(),
         }).catch(() => undefined);
       })
@@ -486,6 +501,7 @@ export class UpgradeCoordinator {
         execPath: process.execPath,
         argv: process.argv,
         platform: process.platform,
+        nodeVersion: process.versions.node,
       }
     );
   }
