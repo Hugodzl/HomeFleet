@@ -461,15 +461,49 @@ async function prepareReleaseOnce(
 const REVERIFY_DELAY_MS = 200;
 
 /**
+ * Per entry dir: the tail of the `moveIntoPlace` calls on it. Prepares of
+ * the same bytes under different keys (a sha256 and a tag) are not merged
+ * by `inFlight`, and each one checks the entry then acts on it: without
+ * this, the second could act on a check made before the first one's
+ * replacement landed and move that verified entry aside. Every prepare runs
+ * in the daemon, and only one daemon runs per data dir (the HFP bind, see
+ * daemon.ts), so an in-process lock covers them all.
+ */
+const placing = new Map<string, Promise<unknown>>();
+
+function serializeOn<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = placing.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const tail = run.catch(() => undefined);
+  placing.set(key, tail);
+  void tail.then(() => {
+    if (placing.get(key) === tail) placing.delete(key);
+  });
+  return run;
+}
+
+/**
  * Renames the verified staging dir to its entry. If the entry already exists
  * (another prepare of the same bytes won), keep it when it verifies and drop
  * the staging copy. An updater's state may already point into it, so a
  * failed check is retried once (a fresh file is often briefly locked by
  * antivirus) and only then is the entry replaced: moved aside whole, never
  * deleted in place. One that cannot even be moved is left as it is and this
- * prepare fails.
+ * prepare fails. Calls on one entry run one at a time ({@link placing}).
  */
-async function moveIntoPlace(
+function moveIntoPlace(
+  upgradesDir: string,
+  staging: string,
+  target: string,
+  version: string,
+  publicKeys?: readonly string[],
+): Promise<PreparedRelease> {
+  return serializeOn(path.resolve(target), () =>
+    placeEntry(upgradesDir, staging, target, version, publicKeys),
+  );
+}
+
+async function placeEntry(
   upgradesDir: string,
   staging: string,
   target: string,
