@@ -18,7 +18,10 @@ candidates) implemented 2026-11-16–24 (plan
   written by the updater before relaunch; the release cache is
   `upgrades/releases/<sha256>/` with a `tags.json` of the GitHub tags each
   entry came from. A plain by-version lookup only reuses an entry tagged
-  `vX.Y.Z`.
+  `vX.Y.Z`. Since v0.8.1 the daemon prunes this cache at boot to the
+  running release and whatever the updater's state points into, and
+  deletes pre-0.8 `upgrades/<X.Y.Z>/` dirs
+  (`packages/daemon/src/upgrade/cache-prune.ts`).
 - **The tarball route needs no new parameter:** for the version a node is
   pushing it serves exactly the pushed hash, otherwise the final.
 - **HFP goes to 0.5.0** (additive), following the RFC's convention of a
