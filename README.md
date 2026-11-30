@@ -351,6 +351,10 @@ pnpm pack:release  # build release/homefleet-<version>.tgz locally
 
 Everything is testable on a single machine — integration tests run multiple daemons as local processes with faked capability profiles. Cutting a release: [docs/reference/releasing.md](docs/reference/releasing.md).
 
+Contributing, human or agent: HomeFleet is built mostly by coding agents, and
+the rules they follow (independent review of risky PRs, the release flow, rig
+safety, single-machine testability) are in [AGENTS.md](AGENTS.md).
+
 ## Roadmap
 
 Done:
