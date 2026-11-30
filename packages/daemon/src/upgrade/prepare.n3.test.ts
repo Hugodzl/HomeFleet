@@ -16,6 +16,23 @@ const failVerifies = new Map<string, number>();
 const lockedDirs = new Set<string>();
 /** Dirs that vanish (ENOENT) the next time something renames them. */
 const vanishingDirs = new Set<string>();
+/** Every rename's source, resolved. */
+const renamedFrom: string[] = [];
+/**
+ * When set, each staging verify waits until this many have arrived, so the
+ * prepares holding them reach `moveIntoPlace` together.
+ */
+let stagingBarrier:
+  | { size: number; arrived: number; open: () => void; opened: Promise<void> }
+  | undefined;
+
+function holdStagingVerifies(size: number): void {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  stagingBarrier = { size, arrived: 0, open, opened };
+}
 
 vi.mock("./manifest.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./manifest.js")>();
@@ -24,6 +41,15 @@ vi.mock("./manifest.js", async (importOriginal) => {
     verifyRelease: vi.fn(
       async (input: Parameters<typeof actual.verifyRelease>[0]) => {
         const dir = path.dirname(input.tarballPath);
+        if (
+          stagingBarrier !== undefined &&
+          path.basename(dir).startsWith("staging-")
+        ) {
+          const barrier = stagingBarrier;
+          barrier.arrived += 1;
+          if (barrier.arrived >= barrier.size) barrier.open();
+          await barrier.opened;
+        }
         const left = failVerifies.get(dir) ?? 0;
         if (left > 0) {
           failVerifies.set(dir, left - 1);
@@ -45,6 +71,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     rename: vi.fn(async (from: string, to: string) => {
       const source = path.resolve(String(from));
+      renamedFrom.push(source);
       if (vanishingDirs.delete(source)) {
         // Another prepare moved it aside a moment before this one.
         await actual.rm(source, { recursive: true, force: true });
@@ -73,6 +100,8 @@ beforeEach(() => {
   failVerifies.clear();
   lockedDirs.clear();
   vanishingDirs.clear();
+  renamedFrom.length = 0;
+  stagingBarrier = undefined;
 });
 afterEach(async () => {
   for (const dir of dirs.splice(0))
@@ -104,7 +133,14 @@ async function cachedEntry() {
       sha256,
       publicKeys: [keys.publicKey],
     });
-  return { first, again, upgradesDir };
+  const byTag = () =>
+    prepareRelease({
+      source,
+      upgradesDir,
+      version: "0.5.1",
+      publicKeys: [keys.publicKey],
+    });
+  return { first, again, byTag, upgradesDir };
 }
 
 test("an existing entry that fails its re-verify once is kept, not replaced", async () => {
@@ -148,4 +184,20 @@ test("an entry that still fails is replaced by the verified bytes and leaves not
       (n) => n.startsWith("staging-") || n.startsWith("discard-"),
     ),
   ).toEqual([]);
+});
+
+test("two prepares replacing the same failing entry at once move it aside only once", async () => {
+  const { first, again, byTag } = await cachedEntry();
+  await truncate(first.tarballPath, 1);
+  // Different keys (sha256, tag), so both run; both reach the entry check
+  // together. The second must see the first one's verified replacement
+  // and keep it, not act on its own older failed check.
+  holdStagingVerifies(2);
+  const [a, b] = await Promise.all([again(), byTag()]);
+  expect(a.dir).toBe(first.dir);
+  expect(b.dir).toBe(first.dir);
+  expect(
+    renamedFrom.filter((from) => from === path.resolve(first.dir)),
+  ).toHaveLength(1);
+  expect(await readdir(first.dir)).toContain(releaseFileName("0.5.1"));
 });
