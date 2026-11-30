@@ -17,7 +17,7 @@ import {
   releaseFileName,
   signatureFileName,
 } from "./manifest.js";
-import { prepareRelease, RELEASES_DIRNAME } from "./prepare.js";
+import { prepareRelease, RELEASES_DIRNAME, whenCacheIdle } from "./prepare.js";
 import {
   FakeReleaseSource,
   makeTestKeys,
@@ -348,26 +348,29 @@ describe("in-use guards", () => {
     const written = await writeSignedRelease(origin, "0.8.0", keys);
     const { sha256 } = await hashFile(written.tarballPath);
     const source = new FakeReleaseSource(origin, "0.8.0");
-    // Many entries that sort before it keep pruning busy long enough for an
-    // unguarded prepare to read the entry before pruning reaches it.
-    for (let i = 0; i < 100; i++) {
-      await entry(
-        upgradesDir,
-        "0".repeat(56) + i.toString(16).padStart(8, "0"),
-        "0.7.0",
-      );
-    }
-    // Cached, but not the running release: pruning removes it.
-    await prepareRelease({
+    // Cached, but removed by the prune below.
+    const cached = await prepareRelease({
       source,
       upgradesDir,
       version: "0.8.0",
       publicKeys: [keys.publicKey],
     });
-    const pruning = pruneReleaseCache({
-      upgradesDir,
-      runningVersion: "0.8.1",
-      runningSha256: A,
+    // A prune held open: it removes the entry only once the prepare started
+    // meanwhile has returned, or after a bound if it cannot return yet. The
+    // gate means it cannot, so the prepare never returns the removed entry;
+    // an ungated prepare returns that entry while the prune holds, and it
+    // is gone a moment later. No timing decides the gated outcome.
+    let handOver!: (held: { preparing: Promise<unknown> }) => void;
+    const started = new Promise<{ preparing: Promise<unknown> }>((resolve) => {
+      handOver = resolve;
+    });
+    const pruning = whenCacheIdle(upgradesDir, async () => {
+      const { preparing } = await started;
+      await Promise.race([
+        preparing.catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 500)),
+      ]);
+      await rm(cached.dir, { recursive: true, force: true });
     });
     const preparing = prepareRelease({
       source,
@@ -376,6 +379,7 @@ describe("in-use guards", () => {
       sha256,
       publicKeys: [keys.publicKey],
     });
+    handOver({ preparing });
     const [, prepared] = await Promise.all([pruning, preparing]);
     expect(await exists(prepared.tarballPath)).toBe(true);
   });
