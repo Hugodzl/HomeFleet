@@ -35,7 +35,11 @@ session runs this flow every time, without being asked:
 
 1. **Pick the version** when the PR is ready to merge:
    - **Patch** (`0.6.4` → `0.6.5`): fixes and small visible changes, with no
-     new command, route or protocol change.
+     new command, route or protocol change. An optional, additive status
+     field that older peers ignore (the protocol schemas are non-strict) and
+     that the RFC's versioning changelog lists doesn't count as a protocol
+     change: no HFP version bump, still a patch (`LastUpgrade.code` in
+     v0.8.1).
    - **Minor** (`0.6.x` → `0.7.0`): a new command, control or HFP route,
      config section, or protocol version.
    - **Major** (`1.0.0`): only when Hugo calls it.
