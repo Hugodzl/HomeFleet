@@ -14,6 +14,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 const failVerifies = new Map<string, number>();
 /** Dirs whose rename (as the source) fails with EBUSY. */
 const lockedDirs = new Set<string>();
+/** Dirs that vanish (ENOENT) the next time something renames them. */
+const vanishingDirs = new Set<string>();
 
 vi.mock("./manifest.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./manifest.js")>();
@@ -42,7 +44,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     rename: vi.fn(async (from: string, to: string) => {
-      if (lockedDirs.has(path.resolve(String(from)))) {
+      const source = path.resolve(String(from));
+      if (vanishingDirs.delete(source)) {
+        // Another prepare moved it aside a moment before this one.
+        await actual.rm(source, { recursive: true, force: true });
+        throw Object.assign(new Error("no such file or directory"), {
+          code: "ENOENT",
+        });
+      }
+      if (lockedDirs.has(source)) {
         throw Object.assign(new Error("resource busy or locked"), {
           code: "EBUSY",
         });
@@ -62,6 +72,7 @@ const dirs: string[] = [];
 beforeEach(() => {
   failVerifies.clear();
   lockedDirs.clear();
+  vanishingDirs.clear();
 });
 afterEach(async () => {
   for (const dir of dirs.splice(0))
@@ -116,6 +127,14 @@ test("an entry that still fails is moved aside whole: when it cannot be moved, i
   expect(
     (await readdir(upgradesDir)).filter((n) => n.startsWith("staging-")),
   ).toEqual([]);
+});
+
+test("an entry another prepare moved aside first is not an error", async () => {
+  const { first, again } = await cachedEntry();
+  await truncate(first.tarballPath, 1);
+  vanishingDirs.add(path.resolve(first.dir));
+  const second = await again();
+  expect(second.dir).toBe(first.dir);
 });
 
 test("an entry that still fails is replaced by the verified bytes and leaves nothing behind", async () => {
