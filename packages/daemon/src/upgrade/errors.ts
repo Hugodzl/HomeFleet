@@ -7,6 +7,8 @@ export type UpgradeErrorCode =
   | "not-newer"
   | "same-release"
   | "hfp-major-mismatch"
+  /** The release's `engines.node` excludes this node's Node (engines.ts). */
+  | "node-engines"
   | "busy"
   | "locked"
   | "not-installed"
