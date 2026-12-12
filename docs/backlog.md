@@ -279,9 +279,18 @@ Deferred from the PR 43 review (the `engines.node` check):
   check reads the first copy, npm installs the last. Only matters for a
   signed tarball that has duplicates. Fix: use the last match, or refuse a
   tarball with duplicates.
-- **Malformed `engines` values** (`checkNodeEngines`): `engines: null`, a
-  string or an array is refused as unreadable, while npm ignores them. Fix:
-  treat any non-object `engines` as "no `engines.node`".
+- **Malformed `engines` values** (`checkNodeEngines`): `engines: null` or an
+  array is refused as unreadable, and a string `engines` (`">=20"`) is used
+  as the Node range, while npm ignores all three. Fix: treat any non-object
+  `engines` as "no `engines.node`".
+- **A release candidate of the minimum Node itself is accepted**
+  (`engines.ts`, the running-version parse; from the fix re-review): a
+  running `22.12.0-rc.2` or `20.19.0-rc.1` is judged by its X.Y.Z and
+  passes `^20.19.0 || >=22.12.0`, while npm's semver ranks it below
+  `22.12.0`. Deliberate for now (a pre-release Node build is judged by its
+  X.Y.Z); with `engine-strict` set, such a node's upgrade would fail as a
+  plain `failed` instead of a `node-engines` refusal. Hugo's call. Fix if
+  wanted: rank a pre-release just below its X.Y.Z.
 - **`upgrade --check` doesn't check the Node range**
   (`packages/daemon/src/upgrade/coordinator.ts`, the check path): it reports
   an upgrade as available, and the upgrade itself is then refused
@@ -342,6 +351,17 @@ From the PR 42 review (release cache pruning):
   state is written before the updater spawns, so an unreadable one is a
   partial write and no updater ran. A backward jump is safe (the prune is
   skipped).
+- **The HFP bind is the instance lock only for the same `hfp.host`** (R1,
+  fix re-review; `daemon.ts`, the boot prune): Windows lets `0.0.0.0:P` and
+  `127.0.0.1:P` (or `0.0.0.0` and `::`) both bind, so a second daemon on a
+  live data dir whose `hfp.host` was edited between the two starts binds,
+  prunes the live daemon's running entry, and only then fails on the control
+  port. `hfp.port: 0` has no lock either. Confirmed with a throwaway daemon
+  test. Fix: a data-dir instance lock file next to the bind, or prune only
+  after all three ports are bound.
+- **The prune/prepare gate test has a 500 ms bound** (R2): without the gate,
+  a prepare slower than 500 ms would still pass, so a regression could slip
+  through on a slow machine (never a false failure).
 
 ## Known technical debt (from v0.1)
 

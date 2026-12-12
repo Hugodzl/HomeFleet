@@ -611,11 +611,14 @@ export class Daemon {
     // Prune the release cache to the running release (and what the
     // updater's state points into) HERE: right after the HFP bind and
     // before the upgrade routes, the coordinator and the control API exist.
-    // - The bind is the instance lock. A second homefleetd on this data dir
-    //   (the at-logon task on a second logon, a manual start) fails on the
+    // - The bind is the instance lock, as long as both daemons bind the same
+    //   `hfp.host` and `hfp.port`. A second homefleetd on this data dir (the
+    //   at-logon task on a second logon, a manual start) then fails on the
     //   port before it can delete the live daemon's entries, even when the
-    //   live one is hung. Only a config with `hfp.port: 0` (tests) has no
-    //   such lock.
+    //   live one is hung. It is NOT a lock when `hfp.host` was edited between
+    //   the two starts (Windows lets 0.0.0.0:P and 127.0.0.1:P both bind) or
+    //   with `hfp.port: 0`. A data-dir lock file would close that; see
+    //   docs/backlog.md ("From the PR 42 review").
     // - Nothing can be preparing, serving or about to install an entry yet:
     //   the upgrade routes are registered below, after the prune.
     // Best effort and never throws; see upgrade/cache-prune.ts.
