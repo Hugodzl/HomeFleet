@@ -280,6 +280,7 @@ it.
 | Tag and release | Claude tags; Hugo approves `sign` | same, under the App |
 | Settings, rulesets, secrets | Claude could change them through `gh` | only Hugo, in the browser |
 | `gh api` protection reads | 403 with the current token | still 403; Hugo checks in the browser |
+| Claude sessions from claude.ai | act as Hugodzl | unchanged; Hugo merges their PRs with his admin bypass |
 
 The costs:
 
@@ -379,14 +380,18 @@ those.
 - Signing commits as the bot. Commits made through the API's
   `createCommitOnBranch` are signed by GitHub; that could come later.
 - Changing who approves the `release` environment. It stays Hugo.
+- **Claude sessions started from claude.ai** (Hugo, 2026-12-12). They reach
+  GitHub through Hugo's own claude.ai GitHub connection, so they act as
+  Hugodzl, and this design leaves them that way. Hugo can't approve a PR he
+  authored, so he merges theirs with his Repository admin bypass.
+  - Why: bringing them under the App would put its private key where a cloud
+    session can reach it, beyond the two machines Hugo controls.
+  - Their history still shows Hugodzl; only the laptop and the tower get the
+    separate identity.
 
 ## Open questions for Hugo
 
-1. **Claude sessions in the cloud:** sessions started from claude.ai reach
-   GitHub through Hugo's own connection, so they act as Hugodzl. This PR was
-   opened that way. Under the new ruleset, a PR they open would need Hugo's
-   admin bypass to merge, since he can't approve his own PR. Leave them out
-   of this design, or bring them under the App too?
+None.
 
 Settled on 2026-12-12:
 
@@ -396,3 +401,5 @@ Settled on 2026-12-12:
   script like the laptop.
 - Tags follow option A unless Hugo says otherwise.
 - The token-expiry question is replaced by replacing the private key yearly.
+- Claude sessions started from claude.ai stay out of scope and keep acting
+  as Hugodzl (see [Not in scope](#not-in-scope)).
