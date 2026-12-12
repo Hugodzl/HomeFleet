@@ -78,9 +78,21 @@ run in the package context:
 - the processes die when the app closes or updates, so the daemon vanishes
   without a log line.
 
-Agents never start, stop, restart or upgrade the real rig daemons. Hugo does
-that from his own terminal or from Task Scheduler. Tests and reviews use temp
-data dirs.
+Agents never start, stop, restart or upgrade the real rig daemons from the
+app's shells. Hugo does that from his own terminal or from Task Scheduler.
+Tests and reviews use temp data dirs.
+
+**The rig bridge is the one way in.** Once Hugo has registered it on a node,
+an agent may run its allowlisted actions there with
+`scripts/rig-bridge/trigger.mjs` ([Rig bridge](docs/reference/rig-bridge.md)).
+Task Scheduler runs them outside the package.
+
+- `probe`, `status` and `collect` only read, so agents may run them as needed.
+- `fleet-upgrade-candidate` runs only after Hugo's explicit go in chat for
+  that specific run. A go for one tag or one run doesn't cover the next.
+- Agents never register, edit or re-register the task, and never edit the
+  installed runner.
+- Agents still never approve the `sign` environment (rule 2).
 
 **Why:** in October 2026 a rig daemon disappeared twice with no trace. It had
 been running inside the app's package since July, on a virtualized identity,

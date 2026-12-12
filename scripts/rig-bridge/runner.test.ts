@@ -154,20 +154,14 @@ describe("validateRequest", () => {
     expect(result).toMatchObject({ ok: false });
   });
 
-  test.each([
-    "..\\x",
-    "../x",
-    "a/b",
-    "a\\b",
-    "C:x",
-    "",
-    "a.b",
-    "x".repeat(65),
-  ])("an id like %j is refused", (id) => {
-    expect(validateRequest(id, { id, action: "status", args: [] }).ok).toBe(
-      false,
-    );
-  });
+  test.each(["..\\x", "../x", "a/b", "a\\b", "C:x", "", "a.b", "x".repeat(65)])(
+    "an id like %j is refused",
+    (id) => {
+      expect(validateRequest(id, { id, action: "status", args: [] }).ok).toBe(
+        false,
+      );
+    },
+  );
 });
 
 describe("runOnce", () => {
@@ -525,9 +519,9 @@ describe("collect", () => {
       "release cache not pruned: the release cache is busy",
       "could not remove deadbeef (EBUSY); it is kept until the next start",
     ]);
-    expect(report.upgrades.map((e: { name: string }) => e.name).sort()).toEqual(
-      ["releases", "rollout-status.json", "updater.log"],
-    );
+    expect(
+      (report.upgrades ?? []).map((e: { name: string }) => e.name).sort(),
+    ).toEqual(["releases", "rollout-status.json", "updater.log"]);
     expect(report.releases).toEqual([
       expect.objectContaining({ name: "abc123", type: "dir" }),
     ]);
