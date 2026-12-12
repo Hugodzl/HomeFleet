@@ -1,0 +1,38 @@
+export const DEFAULT_BRIDGE_DIR: string;
+export const DEFAULT_TASK_NAME: string;
+
+export function newRequestId(date?: Date): string;
+
+export function runScheduledTask(taskName: string): {
+  ok: boolean;
+  output: string;
+};
+
+export interface TriggerOutcome {
+  status: "done" | "refused-locally" | "trigger-failed" | "timeout";
+  id: string | null;
+  message?: string;
+  // biome-ignore lint/suspicious/noExplicitAny: result.json is plain JSON
+  result?: any;
+  stdout?: string | null;
+  stderr?: string | null;
+}
+
+export function trigger(options: {
+  bridgeDir?: string;
+  taskName?: string;
+  action: string;
+  args?: string[];
+  timeoutMs?: number;
+  runTask?: (taskName: string) => { ok: boolean; output: string };
+  pollMs?: number;
+  id?: string;
+}): Promise<TriggerOutcome>;
+
+export function parseCli(argv: string[]): {
+  action: string;
+  args: string[];
+  bridgeDir?: string;
+  taskName?: string;
+  timeoutMs?: number;
+} | null;
