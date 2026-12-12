@@ -54,6 +54,13 @@ export const LastUpgradeSchema = z.object({
   version: SemverSchema,
   outcome: z.enum(["succeeded", "rolled-back", "failed"]),
   reason: z.string().optional(),
+  /**
+   * The machine-readable reason of a failed outcome (the daemon's upgrade
+   * error code), e.g. `node-engines` when this node's Node is outside the
+   * release's `engines.node`. Any string, so a code added later never fails
+   * an older peer's parse. Absent before v0.8.1.
+   */
+  code: z.string().optional(),
   at: z.iso.datetime(),
 });
 export type LastUpgrade = z.infer<typeof LastUpgradeSchema>;

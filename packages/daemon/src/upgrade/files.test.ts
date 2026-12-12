@@ -119,6 +119,29 @@ test("toLastUpgrade maps to -> version and epoch ms -> ISO string", () => {
     at,
   });
   expect("reason" in noReason).toBe(false);
+  expect("code" in noReason).toBe(false);
+});
+
+test("a failure's code round-trips to disk and onto the wire", async () => {
+  const dataDir = await tempDir();
+  const result = {
+    from: "0.8.0",
+    to: "0.8.1",
+    outcome: "failed" as const,
+    reason: "needs Node ^20.19.0",
+    code: "node-engines",
+    at: Date.UTC(2026, 10, 30),
+  };
+  await writeUpgradeResult(dataDir, result);
+  const read = readUpgradeResultSync(dataDir);
+  expect(read).toEqual(result);
+  expect(toLastUpgrade(result)).toMatchObject({ code: "node-engines" });
+  // A non-string code (a hand-edited file) is dropped, not trusted.
+  await writeFile(
+    path.join(dataDir, RESULT_FILE),
+    JSON.stringify({ ...result, code: 7 }),
+  );
+  expect(readUpgradeResultSync(dataDir)).not.toHaveProperty("code");
 });
 
 test("writeUpgradeResult round-trips through readUpgradeResultSync", async () => {

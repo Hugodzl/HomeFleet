@@ -253,27 +253,65 @@ after the 413 was written" in the test.
 Proposed in [the release-candidates design](specs/2026-11-12-release-candidates-design.md),
 not yet scheduled.
 
-- **Root `AGENTS.md`:** make the agent working rules visible in the repo
-  (independent review, release flow, rig safety). Today they live in Hugo's
-  private Claude memory.
+- ~~**Root `AGENTS.md`**~~ **done (2026-11-30):** the agent working rules
+  (independent review, release flow, rig safety, single-machine testability)
+  are in [`AGENTS.md`](../AGENTS.md) instead of only in Hugo's private Claude
+  memory.
 - **Mutation testing** (e.g. Stryker), non-blocking, on `upgrade/` and the
   auth code, reported per PR. Agents write both the code and its tests, so
   coverage alone proves little.
 - **`pnpm release:prep X.Y.Z`:** one script for the four-place version bump.
 - **OpenSSF Scorecard run:** explain the expected ceiling for a solo repo
   rather than chase it.
-- **`upgrade` checks the Node version first:** refuse a release whose
-  `engines.node` the running Node doesn't satisfy, with a clear message,
-  before installing. npm only warns on `engines`. Found when
-  `@peculiar/x509` 3 raised the floor to `^20.19.0 || >=22.12.0`.
+- ~~**`upgrade` checks the Node version first:**~~ **shipped in v0.8.1.**
+  Every node reads `engines.node` from the verified tarball's `package.json`
+  and refuses (`node-engines`) before installing; a refusing peer is listed
+  as refused and the rollout continues. Found when `@peculiar/x509` 3 raised
+  the floor to `^20.19.0 || >=22.12.0`.
+  - Follow-up: the dashboard's pre-rollout plan cannot predict this refusal
+    (`NodeInfo` carries no Node version), so a too-old peer still shows
+    "will upgrade" until it is pushed.
+
+Deferred from the PR 43 review (the `engines.node` check):
+
+- **Duplicate `package/package.json` in the tarball**
+  (`packages/daemon/src/upgrade/engines.ts`, `readTarballPackageJson`): the
+  check reads the first copy, npm installs the last. Only matters for a
+  signed tarball that has duplicates. Fix: use the last match, or refuse a
+  tarball with duplicates.
+- **Malformed `engines` values** (`checkNodeEngines`): `engines: null` or an
+  array is refused as unreadable, and a string `engines` (`">=20"`) is used
+  as the Node range, while npm ignores all three. Fix: treat any non-object
+  `engines` as "no `engines.node`".
+- **A release candidate of the minimum Node itself is accepted**
+  (`engines.ts`, the running-version parse; from the fix re-review): a
+  running `22.12.0-rc.2` or `20.19.0-rc.1` is judged by its X.Y.Z and
+  passes `^20.19.0 || >=22.12.0`, while npm's semver ranks it below
+  `22.12.0`. Deliberate for now (a pre-release Node build is judged by its
+  X.Y.Z); with `engine-strict` set, such a node's upgrade would fail as a
+  plain `failed` instead of a `node-engines` refusal. Hugo's call. Fix if
+  wanted: rank a pre-release just below its X.Y.Z.
+- **`upgrade --check` doesn't check the Node range**
+  (`packages/daemon/src/upgrade/coordinator.ts`, the check path): it reports
+  an upgrade as available, and the upgrade itself is then refused
+  `node-engines`. Fix: fetch and check before saying "available", or say
+  "available, needs Node X".
+- **Missing test:** a busy node, or a source checkout, on an old Node keeps
+  its own refusal message rather than the Node one. The code is right today
+  (the guards run before the Node check); only the test is missing.
 
 Deferred from PR 2 (release candidates):
 
-- **Release cache pruning:** `upgrades/releases/<sha256>/` keeps every
-  candidate and final a node has fetched or been pushed. Prune entries that
-  are neither the running release nor its rollback copy.
-- **Legacy cache cleanup:** pre-0.8 `upgrades/<version>/` dirs are ignored
-  but never deleted.
+- ~~**Release cache pruning:**~~ **shipped in v0.8.1.** At boot the daemon
+  prunes `upgrades/releases/<sha256>/` to the running release (every entry of
+  the running version when its hash is unknown) plus whatever
+  `upgrade-state.json` points into. See `upgrade/cache-prune.ts`.
+  - Still open: pruning runs only at boot, so a node that rolls out to its
+    peers without upgrading itself (`includeSelf: false`) keeps what it
+    fetched until its next restart.
+- ~~**Legacy cache cleanup:**~~ **shipped in v0.8.1:** pre-0.8
+  `upgrades/<X.Y.Z>/` dirs are deleted at boot, unless an updater's state
+  points into one (a v0.7.0 updater health-checking this daemon).
 - **Stale hash after a manual reinstall:** a manual `npm i -g` of the same
   version with other bytes leaves `installed-release.json` naming the old
   hash. Workaround: delete the file. A fix could compare against npm's
@@ -281,12 +319,10 @@ Deferred from PR 2 (release candidates):
 - **The record is per data dir, the install per machine:** two data dirs on
   one machine share the npm install but each keeps its own
   `installed-release.json`.
-- **A transient read error can replace a cache entry** (review round 1, N3):
-  when two prepares of the same bytes race, the second re-verifies the
-  existing entry and, if that read fails for a moment (antivirus lock), deletes
-  and replaces it. An updater whose state points into it then fails its install
-  and rolls back. Fix: retry the verify once before replacing, or move the
-  entry aside instead of deleting it.
+- ~~**A transient read error can replace a cache entry**~~ (review round 1,
+  N3) **fixed in v0.8.1:** the second prepare re-verifies the existing entry
+  once more before replacing it, and replaces it by moving it aside whole,
+  never by deleting it in place.
 - **A same-version stale record is trusted** (N5): a manual `npm i -g` of
   another build of the same version keeps the old hash in
   `installed-release.json`, so a candidate rollout may time out on that node
@@ -298,6 +334,34 @@ Deferred from PR 2 (release candidates):
 - **An old `--nodes` peer can time out** (N9): with no directory entry and a
   failed pre-push hello, a v0.7.0 peer's starting version is unknown, so
   coming back on the target without a hash is not counted as done.
+
+From the PR 42 review (release cache pruning):
+
+- **Pruning pins compare paths by spelling** (F2): the pins come from
+  `tarballPath`/`rollbackTarballPath` through `path.relative`. If the
+  state names the cache through another spelling of the data dir (a
+  junction or symlink alias), the pin misses and the rollback entry is
+  deleted. Confirmed on Windows with a junction; no real trigger found (the
+  old daemon, the updater and the new daemon resolve `dataDir` the same
+  way). Fix: also pin `releases/<toSha256>` and `releases/<fromSha256>` from
+  the hashes the state already records.
+- **A forward clock jump can make a fresh lock look stale** (F3): with an
+  unreadable state, a jump of more than `STALE_LOCK_MS` (10 min) lets a
+  prune run with no pins under a live updater. Practically unreachable: the
+  state is written before the updater spawns, so an unreadable one is a
+  partial write and no updater ran. A backward jump is safe (the prune is
+  skipped).
+- **The HFP bind is the instance lock only for the same `hfp.host`** (R1,
+  fix re-review; `daemon.ts`, the boot prune): Windows lets `0.0.0.0:P` and
+  `127.0.0.1:P` (or `0.0.0.0` and `::`) both bind, so a second daemon on a
+  live data dir whose `hfp.host` was edited between the two starts binds,
+  prunes the live daemon's running entry, and only then fails on the control
+  port. `hfp.port: 0` has no lock either. Confirmed with a throwaway daemon
+  test. Fix: a data-dir instance lock file next to the bind, or prune only
+  after all three ports are bound.
+- **The prune/prepare gate test has a 500 ms bound** (R2): without the gate,
+  a prepare slower than 500 ms would still pass, so a regression could slip
+  through on a slow machine (never a false failure).
 
 ## Known technical debt (from v0.1)
 

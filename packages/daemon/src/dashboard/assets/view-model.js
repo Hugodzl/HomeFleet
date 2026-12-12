@@ -577,7 +577,7 @@ export const HELP = {
   progress: {
     name: "Node in the rollout. Peers go one at a time; this node goes last.",
     state:
-      "pending, pushing, restarting, succeeded; refused = the node said no (busy, or remote upgrades off); too-old = no remote-upgrade support; rolled-back = the new version did not come up, old one restored; timeout = not back within 3 min; skipped = this node was not included.",
+      "pending, pushing, restarting, succeeded; refused = the node said no (busy, remote upgrades off, or its Node is too old for the release); too-old = no remote-upgrade support; rolled-back = the new version did not come up, old one restored; timeout = not back within 3 min; skipped = this node was not included.",
     reason: "Why a step was refused or failed.",
   },
   dialog: {
