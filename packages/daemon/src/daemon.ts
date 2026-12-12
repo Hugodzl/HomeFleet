@@ -58,6 +58,7 @@ import { HfpClient, type PairTarget } from "./transport/client.js";
 import { NodeServer } from "./transport/server.js";
 import { TrustStore } from "./trust/trust-store.js";
 import { createAvailableUpgrade } from "./upgrade/available-upgrade.js";
+import { pruneReleaseCache } from "./upgrade/cache-prune.js";
 import {
   UpgradeCoordinator,
   type UpgradeCoordinatorOptions,
@@ -606,6 +607,24 @@ export class Daemon {
     registerWorkspaceRoutes(nodeServer, workspaceStore);
     const { port: hfpPort } = await nodeServer.start();
     this.teardown.push(() => nodeServer.stop());
+
+    // Prune the release cache to the running release (and what the
+    // updater's state points into) HERE: right after the HFP bind and
+    // before the upgrade routes, the coordinator and the control API exist.
+    // - The bind is the instance lock. A second homefleetd on this data dir
+    //   (the at-logon task on a second logon, a manual start) fails on the
+    //   port before it can delete the live daemon's entries, even when the
+    //   live one is hung. Only a config with `hfp.port: 0` (tests) has no
+    //   such lock.
+    // - Nothing can be preparing, serving or about to install an entry yet:
+    //   the upgrade routes are registered below, after the prune.
+    // Best effort and never throws; see upgrade/cache-prune.ts.
+    await pruneReleaseCache({
+      upgradesDir: upgradesDir(dataDir),
+      runningVersion: this.daemonVersion,
+      ...(releaseSha256 !== undefined ? { runningSha256: releaseSha256 } : {}),
+      log: this.onDiagnostic,
+    });
 
     // Discovery announces the REAL bound port and the resolved node name.
     const aggregator = new DiscoveryAggregator({

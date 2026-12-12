@@ -293,11 +293,16 @@ Deferred from the PR 43 review (the `engines.node` check):
 
 Deferred from PR 2 (release candidates):
 
-- **Release cache pruning:** `upgrades/releases/<sha256>/` keeps every
-  candidate and final a node has fetched or been pushed. Prune entries that
-  are neither the running release nor its rollback copy.
-- **Legacy cache cleanup:** pre-0.8 `upgrades/<version>/` dirs are ignored
-  but never deleted.
+- ~~**Release cache pruning:**~~ **shipped in v0.8.1.** At boot the daemon
+  prunes `upgrades/releases/<sha256>/` to the running release (every entry of
+  the running version when its hash is unknown) plus whatever
+  `upgrade-state.json` points into. See `upgrade/cache-prune.ts`.
+  - Still open: pruning runs only at boot, so a node that rolls out to its
+    peers without upgrading itself (`includeSelf: false`) keeps what it
+    fetched until its next restart.
+- ~~**Legacy cache cleanup:**~~ **shipped in v0.8.1:** pre-0.8
+  `upgrades/<X.Y.Z>/` dirs are deleted at boot, unless an updater's state
+  points into one (a v0.7.0 updater health-checking this daemon).
 - **Stale hash after a manual reinstall:** a manual `npm i -g` of the same
   version with other bytes leaves `installed-release.json` naming the old
   hash. Workaround: delete the file. A fix could compare against npm's
@@ -305,12 +310,10 @@ Deferred from PR 2 (release candidates):
 - **The record is per data dir, the install per machine:** two data dirs on
   one machine share the npm install but each keeps its own
   `installed-release.json`.
-- **A transient read error can replace a cache entry** (review round 1, N3):
-  when two prepares of the same bytes race, the second re-verifies the
-  existing entry and, if that read fails for a moment (antivirus lock), deletes
-  and replaces it. An updater whose state points into it then fails its install
-  and rolls back. Fix: retry the verify once before replacing, or move the
-  entry aside instead of deleting it.
+- ~~**A transient read error can replace a cache entry**~~ (review round 1,
+  N3) **fixed in v0.8.1:** the second prepare re-verifies the existing entry
+  once more before replacing it, and replaces it by moving it aside whole,
+  never by deleting it in place.
 - **A same-version stale record is trusted** (N5): a manual `npm i -g` of
   another build of the same version keeps the old hash in
   `installed-release.json`, so a candidate rollout may time out on that node
@@ -322,6 +325,23 @@ Deferred from PR 2 (release candidates):
 - **An old `--nodes` peer can time out** (N9): with no directory entry and a
   failed pre-push hello, a v0.7.0 peer's starting version is unknown, so
   coming back on the target without a hash is not counted as done.
+
+From the PR 42 review (release cache pruning):
+
+- **Pruning pins compare paths by spelling** (F2): the pins come from
+  `tarballPath`/`rollbackTarballPath` through `path.relative`. If the
+  state names the cache through another spelling of the data dir (a
+  junction or symlink alias), the pin misses and the rollback entry is
+  deleted. Confirmed on Windows with a junction; no real trigger found (the
+  old daemon, the updater and the new daemon resolve `dataDir` the same
+  way). Fix: also pin `releases/<toSha256>` and `releases/<fromSha256>` from
+  the hashes the state already records.
+- **A forward clock jump can make a fresh lock look stale** (F3): with an
+  unreadable state, a jump of more than `STALE_LOCK_MS` (10 min) lets a
+  prune run with no pins under a live updater. Practically unreachable: the
+  state is written before the updater spawns, so an unreadable one is a
+  partial write and no updater ran. A backward jump is safe (the prune is
+  skipped).
 
 ## Known technical debt (from v0.1)
 

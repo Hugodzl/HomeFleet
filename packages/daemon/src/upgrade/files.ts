@@ -6,7 +6,9 @@
  *   <dataDir>/upgrade-result.json          last outcome (read by status)
  *   <dataDir>/installed-release.json       { version, sha256 } of the bytes
  *                                          the updater last installed
- *   <dataDir>/upgrades/<version>/…         verified release cache
+ *   <dataDir>/upgrades/releases/<sha256>/… verified release cache
+ *                                          (./prepare.ts; pruned at boot by
+ *                                          ./cache-prune.ts)
  *   <dataDir>/upgrades/updater.mjs         the copied updater
  *   <dataDir>/upgrades/upgrade-state.json  the updater's only input
  *   <dataDir>/upgrades/upgrade.lock        one upgrade at a time
