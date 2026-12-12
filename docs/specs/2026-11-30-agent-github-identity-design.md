@@ -118,7 +118,9 @@ whole write role.
   - Contents, Pull requests, Workflows: read and write.
   - Actions: read and write, for the dry run's `workflow_dispatch` and
     re-runs.
-  - Issues: read and write.
+  - Issues: read only (Hugo, 2026-12-12). Claude can read issues but not
+    open, edit or comment on them. Comments on PRs need only Pull requests
+    write.
   - Checks, Commit statuses: read, so `gh pr checks` works.
   - Metadata: read (required).
   - **Not granted:** Administration, Secrets, Environments, Variables,
@@ -138,7 +140,8 @@ whose workflow reads any **repository-level** secret. Environment secrets are
 safe from that: `release` admits only `main` and `v*` tags and waits for
 Hugo. So every secret lives in an environment, as `HOMEFLEET_RELEASE_KEY`
 already does, and the repo has no repository-level secrets. Hugo confirms
-that under Settings → Secrets and variables → Actions before rollout.
+that under Settings → Secrets and variables → Actions in rollout step 1,
+before the App can push anything.
 
 When Claude needs a permission the App doesn't have, Hugo adds it in the
 App's settings and accepts the change on the installation. Claude never edits
@@ -324,9 +327,12 @@ Each step can be checked before the next. **Steps for Hugo** involve creating
 the App, handling the private key or changing settings. Claude must not do
 those.
 
-1. **Hugo:** Create the App under Settings → Developer settings → GitHub
-   Apps, with the name, permissions and settings in [The App](#the-app).
-   Install it on `HomeFleet` only.
+1. **Hugo:**
+   - Confirm the repo has no repository-level Actions secrets (see
+     [The App](#the-app)), and move any it has into an environment first.
+   - Create the App under Settings → Developer settings → GitHub Apps, with
+     the name, permissions and settings in [The App](#the-app).
+   - Install it on `HomeFleet` only.
 2. **Hugo:** Generate a private key and save it at the agreed path on the
    laptop. Note the App's client ID and the installation ID in the config
    file next to it.
@@ -338,8 +344,6 @@ those.
 4. **Claude:** Set the repo-local commit identity. Open a small PR that adds
    the script, `CODEOWNERS` and this design's doc changes, pushed as the App.
 5. **Hugo, in the browser:**
-   - Confirm the repo has no repository-level Actions secrets (see
-     [The App](#the-app)).
    - Create the `main` ruleset.
    - Turn off the classic protection only **after** the ruleset is active,
      so `main` is never unprotected.
