@@ -1,7 +1,8 @@
 # A separate GitHub identity for Claude — design
 
 **Status:** proposed 2026-11-30, revised 2026-12-12: Hugo chose a GitHub App
-over a machine account. Not started. Nothing here is set up yet.
+over a machine account, named `homefleet-claude`. Not started. Nothing here is
+set up yet.
 
 ## Why
 
@@ -104,8 +105,9 @@ whole write role.
 
 ### The App
 
-- **Name:** `homefleet-claude`, or whatever Hugo picks. Its commits and PRs
-  show as `homefleet-claude[bot]`.
+- **Name:** `homefleet-claude` (Hugo, 2026-12-12). Its commits and PRs show
+  as `homefleet-claude[bot]`. App names are unique across GitHub, so if it's
+  taken when Hugo creates the App, he picks another and this doc follows.
 - **Owner:** Hugodzl's personal account. "Where can this GitHub App be
   installed": **only on this account**.
 - **Installed on:** `Hugodzl/HomeFleet` only, not "All repositories".
@@ -124,9 +126,19 @@ whole write role.
 - **Account permissions:** none.
 
 What the App can do: push branches and tags, open, comment on and merge PRs
-once the rules pass, and start or re-run workflows. What it can't do: change
-settings, rulesets, environments, secrets or collaborators, approve the
+once the rules pass, and start, re-run or cancel workflows. Actions write also
+lets it disable a workflow and delete run logs and artifacts; none of that
+gets a change past the required checks or Hugo's approval. What it can't do:
+change settings, rulesets, environments, secrets or collaborators, approve the
 `release` environment, or touch any other repo.
+
+**Secrets stay in environments.** "No Secrets permission" only stops the App
+reading secrets through the API. With Workflows write it can push a branch
+whose workflow reads any **repository-level** secret. Environment secrets are
+safe from that: `release` admits only `main` and `v*` tags and waits for
+Hugo. So every secret lives in an environment, as `HOMEFLEET_RELEASE_KEY`
+already does, and the repo has no repository-level secrets. Hugo confirms
+that under Settings → Secrets and variables → Actions before rollout.
 
 When Claude needs a permission the App doesn't have, Hugo adds it in the
 App's settings and accepts the change on the installation. Claude never edits
@@ -144,10 +156,13 @@ the App.
   - Claude never copies, prints or commits the key.
 - **Minting script:** `scripts/gh-app-token.mjs`, Node with `node:crypto`
   only, no new dependencies.
-  1. Signs a JWT with the private key (RS256, 10 minutes).
+  1. Signs a JWT with the private key (RS256): `iss` is the App's client ID,
+     `iat` 60 seconds in the past against clock drift, and `exp` 9 minutes
+     ahead. GitHub refuses an `exp` more than 10 minutes out.
   2. Exchanges it for an installation token limited to `HomeFleet`.
-  3. Prints the token, and caches it until 5 minutes before it expires.
-  - It reads the App ID, installation ID and key path from a small config
+  3. Prints the token, and caches it in a file next to the key until 5
+     minutes before it expires.
+  - It reads the client ID, installation ID and key path from a small config
     file next to the key, not from the repo.
   - It can ask for **fewer permissions** than the App holds, for example a
     read-only token for a review session.
@@ -164,6 +179,11 @@ minting script and the credential helper.
 - **Git:** a credential helper for `https://github.com` in the HomeFleet
   repo config that calls the minting script and answers with
   `x-access-token` and the token.
+  - Git asks every configured helper in turn, global ones first, so the repo
+    config starts with an empty `credential.helper` entry, which clears the
+    list, then adds the minting helper. Without it, Git Credential Manager
+    answers first, and once Hugo's entry is gone it opens a browser sign-in
+    as Hugo.
 - **Remove Hugodzl:**
   - `gh auth logout -u Hugodzl`;
   - delete the `git:https://github.com` entry for Hugodzl in Windows
@@ -237,6 +257,12 @@ tags, so a tag can't be moved after its run. Deletion stays allowed, because
 [If the tag was wrong](../reference/releasing.md#if-the-tag-was-wrong) needs
 it.
 
+- Deleting a tag and creating it again on another commit still moves it in
+  effect, and the App can do both. That's the same gap as above, and Hugo's
+  check before approving `sign` catches it.
+- Once a Release is published, its tag is locked anyway: Releases here are
+  immutable, so their tag can't be moved or deleted.
+
 - **Moving to B** is a one-ruleset change, if the gap ever matters more than
   the friction.
 - **A follow-up that hardens A:** have `sign` itself check, through the API,
@@ -261,6 +287,10 @@ The costs:
   major-version PR.
 - **The review loop:** a fix pushed after Hugo approves dismisses his
   approval, so he approves again.
+- **Keeping up with `main`:** `main` requires an up-to-date branch, so if
+  `main` moves after Hugo approves, Claude's update of the branch is a new
+  push and needs his approval again. Claude brings the branch up to date
+  before asking for the approval, not after.
 - **Upkeep for Hugo:** replace the private key yearly, and approve any new
   App permission. No token renewals and no second password or 2FA.
 - **Upkeep for Claude:** the minting script. If it breaks, Claude can't push
@@ -297,8 +327,8 @@ those.
    Apps, with the name, permissions and settings in [The App](#the-app).
    Install it on `HomeFleet` only.
 2. **Hugo:** Generate a private key and save it at the agreed path on the
-   laptop. Note the App ID and installation ID in the config file next to
-   it.
+   laptop. Note the App's client ID and the installation ID in the config
+   file next to it.
 3. **Claude:** Write `scripts/gh-app-token.mjs`, the `gh` wrapper and the
    git credential helper, and check they work:
    - `gh api /installation/repositories` lists only `HomeFleet`;
@@ -307,6 +337,8 @@ those.
 4. **Claude:** Set the repo-local commit identity. Open a small PR that adds
    the script, `CODEOWNERS` and this design's doc changes, pushed as the App.
 5. **Hugo, in the browser:**
+   - Confirm the repo has no repository-level Actions secrets (see
+     [The App](#the-app)).
    - Create the `main` ruleset.
    - Turn off the classic protection only **after** the ruleset is active,
      so `main` is never unprotected.
@@ -317,8 +349,11 @@ those.
      `gh pr merge` is refused.
    - Hugo approves; Claude pushes one more commit; the approval is dismissed.
    - Hugo approves again; Claude merges.
-   - Claude's `gh pr review --approve` on a Dependabot PR doesn't make it
-     mergeable.
+   - Then, with `CODEOWNERS` on `main`: Claude's `gh pr review --approve` on
+     a Dependabot PR doesn't make it mergeable. GitHub reads `CODEOWNERS`
+     from the PR's base branch, so this check, and the code-owner rule
+     itself, only hold once the step 4 PR has merged. Until then Claude
+     approves no PR.
    - A direct `git push` to `main` by Claude is refused.
    - `gh api -X PUT repos/Hugodzl/HomeFleet/...` changing a setting returns
      403.
@@ -347,11 +382,16 @@ those.
 
 ## Open questions for Hugo
 
-1. **The App's name:** `homefleet-claude`, or something else?
+1. **Claude sessions in the cloud:** sessions started from claude.ai reach
+   GitHub through Hugo's own connection, so they act as Hugodzl. This PR was
+   opened that way. Under the new ruleset, a PR they open would need Hugo's
+   admin bypass to merge, since he can't approve his own PR. Leave them out
+   of this design, or bring them under the App too?
 
 Settled on 2026-12-12:
 
 - A GitHub App, not a machine account.
+- The App is named `homefleet-claude`.
 - Claude sessions on the tower push too, so the tower gets the key and the
   script like the laptop.
 - Tags follow option A unless Hugo says otherwise.
