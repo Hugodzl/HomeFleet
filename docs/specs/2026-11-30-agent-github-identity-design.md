@@ -1,6 +1,7 @@
 # A separate GitHub identity for Claude — design
 
-**Status:** proposed 2026-11-30, not started. Nothing here is set up yet.
+**Status:** proposed 2026-11-30, revised 2026-12-12: Hugo chose a GitHub App
+over a machine account. Not started. Nothing here is set up yet.
 
 ## Why
 
@@ -13,14 +14,15 @@ lets an author approve their own PR, and the author is always Hugo.
 In practice Hugo's "yes, merge it" in chat is the gate. GitHub doesn't
 enforce it, and nothing records it.
 
-This design gives Claude its own account. Then:
+This design gives Claude its own identity, a GitHub App. Then:
 
 - **GitHub enforces Hugo's approval.** Every PR to `main`, Claude's and
   Dependabot's, needs Hugo's review before it can merge.
 - **The history shows who did what:** who wrote a change, who approved it,
   who merged and who tagged.
-- **Claude gets less power:** it gets write access, not admin, so it can't
-  change settings, rules, secrets or environments.
+- **Claude gets less power:** it gets only the permissions the App is
+  granted, and no Administration, so it can't change settings, rules,
+  secrets or environments.
 
 It also fits the portfolio goal (see the project goals). A repo built mostly
 by an AI agent should show the same separation the industry uses for coding
@@ -33,6 +35,10 @@ agents.
   ([docs](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/review-copilot-prs))
 - **Anthropic's `claude-code-action`** runs as a GitHub App, so its work shows
   up as a `[bot]` account, and a human reviews and merges.
+- **GitHub's own guidance:** for long-lived integrations it recommends a
+  GitHub App over personal access tokens. Apps use short-lived tokens and
+  fine-grained permissions, and don't depend on a user account.
+  ([docs](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/deciding-when-to-build-a-github-app))
 - **Security write-ups agree on four things:**
   - the agent gets its own least-privilege identity;
   - its tokens are short-lived where possible;
@@ -64,72 +70,108 @@ together:
    creates tokens on github.com through the browser as Hugo. Hugo can also
    leave github.com off Claude in Chrome's allowed sites.
 
-Real isolation would need a separate OS user or machine for Claude. That's
-out of scope.
+The App's private key is on the same machines, readable by Claude's shell,
+because the minting script needs it. So a leaked key is the main credential
+risk: it doesn't expire until Hugo revokes it. The App's permissions cap what
+it can do.
+
+Real isolation would need a separate OS user or machine for Claude, with the
+key held outside it. That's out of scope.
 
 ## Design
 
-### Identity: a machine account, not a GitHub App (for now)
+### Identity: a GitHub App
 
-| | Machine account + token | GitHub App |
+| | GitHub App | Machine account |
 |---|---|---|
-| Shows as | a user, for example `hugodzl-claude` | `homefleet-claude[bot]` |
-| Token | lasts up to a year; Hugo sets the expiry | lasts 1 hour, minted from the App's private key |
-| Local setup | `gh auth login` once per machine | a script that mints a token before each `gh` and `git` use, plus the private key stored on each machine |
-| Effort | about 30 minutes | a few hours, plus code to maintain |
+| Shows as | `homefleet-claude[bot]` | a user, for example `hugodzl-claude` |
+| Token | lasts 1 hour, minted from the App's private key | a **classic** token (see below), up to Hugo's chosen expiry |
+| Permissions | chosen one by one; a token can ask for fewer | everything write access allows |
+| Something to take over | no: nobody can sign in as an App | a full account with a password and 2FA |
+| Local setup | a script that mints tokens, plus the private key on each machine | `gh auth login` once per machine |
+| Effort | a few hours, plus a small script to maintain | about 30 minutes |
 
-**Pick: the machine account.** It gets most of the benefit for a fraction of
-the setup, for a solo project run from a local CLI. GitHub's terms allow one
-machine account per person.
+**Pick: the GitHub App** (Hugo, 2026-12-12). It is the pattern GitHub
+recommends and the one agent products use, its limits are exact, and its
+tokens expire on their own.
 
-A GitHub App is the cleaner long-term design: short-lived tokens and a true
-bot badge. It goes in the backlog as a later upgrade, not a blocker.
+**Why not the machine account:** GitHub's docs list contributing "to
+repositories where the user is an outside or repository collaborator" among
+the things fine-grained tokens can't do. So on a personal-account repo the
+account would need a classic token with the `repo` scope, which carries its
+whole write role.
+([docs](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens))
 
-### Account
+### The App
 
-- **Name:** `hugodzl-claude`, or whatever Hugo picks. The profile says it's
-  the automation account for HomeFleet, run by Hugodzl.
-- **Security:** 2FA on. Recovery codes in Hugo's password manager.
-- **Access:** a collaborator on `Hugodzl/HomeFleet` with **write**. On a
-  personal-account repo, write is the only collaborator role, so it can't
-  get admin.
-- **Write lets it:** push branches, open, comment on and merge PRs once the
-  rules pass, push tags and start workflows.
-- **Write doesn't let it:** change settings, rulesets, environments,
-  secrets or collaborators, or approve the `release` environment.
+- **Name:** `homefleet-claude`, or whatever Hugo picks. Its commits and PRs
+  show as `homefleet-claude[bot]`.
+- **Owner:** Hugodzl's personal account. "Where can this GitHub App be
+  installed": **only on this account**.
+- **Installed on:** `Hugodzl/HomeFleet` only, not "All repositories".
+- **Webhook:** off. Nothing listens for events.
+- **Description:** the automation identity for HomeFleet's Claude Code
+  sessions, run by Hugodzl.
+- **Repository permissions:**
+  - Contents, Pull requests, Workflows: read and write.
+  - Actions: read and write, for the dry run's `workflow_dispatch` and
+    re-runs.
+  - Issues: read and write.
+  - Checks, Commit statuses: read, so `gh pr checks` works.
+  - Metadata: read (required).
+  - **Not granted:** Administration, Secrets, Environments, Variables,
+    Deployments. Everything else stays at no access.
+- **Account permissions:** none.
 
-### Token
+What the App can do: push branches and tags, open, comment on and merge PRs
+once the rules pass, and start or re-run workflows. What it can't do: change
+settings, rulesets, environments, secrets or collaborators, approve the
+`release` environment, or touch any other repo.
 
-- **First choice: a fine-grained token.**
-  - Resource owner: Hugodzl. Repository: only `HomeFleet`.
-  - Permissions:
-    - Contents, Pull requests, Workflows: read and write.
-    - Actions: read and write, for the dry run's `workflow_dispatch` and
-      re-runs.
-    - Issues: read and write.
-    - Metadata: read.
-  - Expiry: 90 days, with a calendar reminder to rotate it.
-- **Fallback: a classic token** with `repo` and `workflow` scopes. Fine-grained
-  tokens for a repo you're only a collaborator on, on a *personal* account,
-  are sometimes reported to fail. The account has access only to HomeFleet,
-  so the practical scope is close. Rollout step 2 checks which one works.
-- **Hugo creates the token and pastes it into `gh` himself.** Claude never
-  handles the value.
+When Claude needs a permission the App doesn't have, Hugo adds it in the
+App's settings and accepts the change on the installation. Claude never edits
+the App.
+
+### Tokens and the private key
+
+- **Private key:** Hugo generates it on the App's page. It's a `.pem` file
+  saved outside any repo, for example `%USERPROFILE%\.homefleet\claude-app.pem`,
+  on each machine where Claude sessions push.
+  - It doesn't expire. Hugo replaces it **yearly**, or straight away if a
+    machine is lost or the file may have leaked: generate a new key, swap the
+    file, then delete the old key on GitHub. GitHub allows several keys at
+    once, so this needs no downtime.
+  - Claude never copies, prints or commits the key.
+- **Minting script:** `scripts/gh-app-token.mjs`, Node with `node:crypto`
+  only, no new dependencies.
+  1. Signs a JWT with the private key (RS256, 10 minutes).
+  2. Exchanges it for an installation token limited to `HomeFleet`.
+  3. Prints the token, and caches it until 5 minutes before it expires.
+  - It reads the App ID, installation ID and key path from a small config
+    file next to the key, not from the repo.
+  - It can ask for **fewer permissions** than the App holds, for example a
+    read-only token for a review session.
+- **Tokens last 1 hour.** Nothing to renew by hand.
 
 ### Credentials
 
-Do this on both machines where Claude sessions push: the laptop and the
-tower.
+Do this on both machines. Claude sessions work and push from the laptop and
+the tower alike (Hugo, 2026-12-12), so each has its own copy of the key, the
+minting script and the credential helper.
 
-- **Log in as the new account:** `gh auth login` as `hugodzl-claude`, and
-  `gh auth setup-git`, so Git uses `gh` as its credential helper.
+- **`gh`:** Claude's sessions run `gh` with `GH_TOKEN` set from the minting
+  script, through a small wrapper. `gh auth login` isn't used.
+- **Git:** a credential helper for `https://github.com` in the HomeFleet
+  repo config that calls the minting script and answers with
+  `x-access-token` and the token.
 - **Remove Hugodzl:**
   - `gh auth logout -u Hugodzl`;
   - delete the `git:https://github.com` entry for Hugodzl in Windows
     Credential Manager.
-- **Commit identity:** `git config user.name "HomeFleet Claude"` and
-  `user.email` set to the account's noreply address, in the HomeFleet repo
-  config only, not global.
+- **Commit identity**, in the HomeFleet repo config only, not global:
+  `user.name "homefleet-claude[bot]"` and `user.email` set to the bot's
+  noreply address, `<bot user ID>+homefleet-claude[bot]@users.noreply.github.com`.
+  The bot user ID comes from `gh api /users/homefleet-claude%5Bbot%5D`.
   - Hugo's own commits, made elsewhere, keep his identity.
   - The `Co-Authored-By: Claude` trailer stays.
 
@@ -148,7 +190,7 @@ Replace the classic branch protection with a **ruleset** on `main`:
 |---|---|
 | Require a pull request | on |
 | Required approvals | **1** |
-| Require review from Code Owners | **on**: `CODEOWNERS` names `@Hugodzl`, so only his approval counts. Claude's approval of a Dependabot PR doesn't. |
+| Require review from Code Owners | **on**: `CODEOWNERS` names `@Hugodzl`, so only his approval counts. The App isn't a code owner, so its approval of a Dependabot PR doesn't count. |
 | Dismiss stale approvals on new commits | on |
 | Require approval of the most recent reviewable push | **on**: Claude can't push after Hugo approves |
 | Require conversation resolution | off (solo repo) |
@@ -159,7 +201,7 @@ Replace the classic branch protection with a **ruleset** on `main`:
 - **Why the bypass:** only Hugo holds the admin role, so only he can bypass.
   "For pull requests only" means he can merge his own rare PRs without a
   second person, but can't push to `main` directly.
-- **Claude gets no bypass.**
+- **The App gets no bypass.** It never goes on any bypass list.
 - **Settings to confirm:** under Settings → Actions → General, "Allow GitHub
   Actions to create and approve pull requests" is **off**.
 
@@ -205,11 +247,11 @@ it.
 
 | Step | Today | After |
 |---|---|---|
-| Claude opens a PR | as Hugodzl | as `hugodzl-claude` |
+| Claude opens a PR | as Hugodzl | as `homefleet-claude[bot]` |
 | Approval | Hugo says "yes" in chat | Hugo clicks **Approve** on GitHub (and can still say yes in chat) |
-| Merge | Claude merges as Hugodzl | Claude merges as `hugodzl-claude`, only after Hugo's approval |
+| Merge | Claude merges as Hugodzl | Claude merges as the App, only after Hugo's approval |
 | Dependabot PRs | Claude merges | Hugo approves, then Claude merges |
-| Tag and release | Claude tags; Hugo approves `sign` | same, under the new identity |
+| Tag and release | Claude tags; Hugo approves `sign` | same, under the App |
 | Settings, rulesets, secrets | Claude could change them through `gh` | only Hugo, in the browser |
 | `gh api` protection reads | 403 with the current token | still 403; Hugo checks in the browser |
 
@@ -219,6 +261,10 @@ The costs:
   major-version PR.
 - **The review loop:** a fix pushed after Hugo approves dismisses his
   approval, so he approves again.
+- **Upkeep for Hugo:** replace the private key yearly, and approve any new
+  App permission. No token renewals and no second password or 2FA.
+- **Upkeep for Claude:** the minting script. If it breaks, Claude can't push
+  until it's fixed; nothing else depends on it.
 
 ### Docs and memory to update
 
@@ -227,40 +273,39 @@ The costs:
   - release flow step 4: merge after Hugo's GitHub approval;
   - who tags.
 - **The README**, if it mentions how changes land: a short "how this repo is
-  built" note naming the bot account.
+  built" note naming the App.
 - **Memory:**
-  - `homefleet-github-repo`: the new identity, the ruleset and the
-    credentials layout;
+  - `homefleet-github-repo`: the App, its permissions, the ruleset and the
+    credentials layout (key path, minting script, wrapper);
   - `homefleet-release-flow`: wait for Hugo's approval on GitHub before
     merging.
 - **Hugo's global rule `git-commit-push-allowed`:** add "merging needs the
   required approval; never bypass".
 - **`docs/backlog.md`:**
-  - the GitHub App upgrade;
   - the tag-only-by-Hugo option (B);
-  - token rotation.
+  - a yearly reminder to replace the App's private key;
+  - holding the key outside Claude's reach (a separate OS user or a signing
+    service), if the threat model ever needs it.
 
 ## Rollout
 
 Each step can be checked before the next. **Steps for Hugo** involve creating
-an account, entering credentials or changing settings. Claude must not do
+the App, handling the private key or changing settings. Claude must not do
 those.
 
-1. **Hugo:**
-   - Create the account in a private window.
-   - Turn on 2FA and save the recovery codes.
-   - From Hugodzl, invite it to HomeFleet with write access, then accept the
-     invite.
-2. **Hugo:** Create the token (fine-grained first) and run `gh auth login` as
-   the new account on the laptop.
-3. **Claude** then checks it works:
-   - `gh auth status` shows the new account;
-   - `gh api repos/Hugodzl/HomeFleet --jq .permissions` shows `push: true`
-     and `admin: false`.
-
-   If the fine-grained token fails, Hugo makes a classic one instead.
+1. **Hugo:** Create the App under Settings → Developer settings → GitHub
+   Apps, with the name, permissions and settings in [The App](#the-app).
+   Install it on `HomeFleet` only.
+2. **Hugo:** Generate a private key and save it at the agreed path on the
+   laptop. Note the App ID and installation ID in the config file next to
+   it.
+3. **Claude:** Write `scripts/gh-app-token.mjs`, the `gh` wrapper and the
+   git credential helper, and check they work:
+   - `gh api /installation/repositories` lists only `HomeFleet`;
+   - a token asked for with read-only permissions can't push;
+   - nothing prints the key.
 4. **Claude:** Set the repo-local commit identity. Open a small PR that adds
-   `CODEOWNERS` and this design's doc changes, pushed as the new account.
+   the script, `CODEOWNERS` and this design's doc changes, pushed as the App.
 5. **Hugo, in the browser:**
    - Create the `main` ruleset.
    - Turn off the classic protection only **after** the ruleset is active,
@@ -280,29 +325,34 @@ those.
 7. **Hugo:**
    - Remove the Hugodzl credentials from `gh` and Credential Manager on the
      laptop.
-   - Repeat steps 2–3 and 7 on the tower.
-8. **The first release under the new identity:** the next patch or rc
-   confirms that tagging and Hugo's `sign` approval still work.
+   - Repeat steps 2–3 and 7 on the tower, so Claude sessions there can push
+     as the App too.
+8. **The first release under the App:** the next patch or rc confirms that
+   tagging and Hugo's `sign` approval still work.
 
 **Rollback:**
 
 - Turn the ruleset off and the classic protection back on.
-- Log `gh` back in as Hugodzl.
+- Log `gh` back in as Hugodzl and remove the repo-local credential helper.
+- Suspend or uninstall the App.
 - Nothing in the code or the workflows depends on the identity.
 
 ## Not in scope
 
-- A GitHub App, and short-lived tokens. That's a backlog item.
-- Isolating Claude in its own OS user or VM.
-- Signing commits as the bot. That could come later with an SSH signing key
-  on the account.
+- Isolating Claude in its own OS user or VM, or holding the private key in a
+  separate signing service.
+- Signing commits as the bot. Commits made through the API's
+  `createCommitOnBranch` are signed by GitHub; that could come later.
 - Changing who approves the `release` environment. It stays Hugo.
 
 ## Open questions for Hugo
 
-1. **The account name:** `hugodzl-claude`, or something else?
-2. **Tags:** option A (Claude tags; Hugo's `sign` approval is the gate), or B
-   (only Hugo tags)?
-3. **The tower:** do Claude sessions there push to GitHub, or only the
-   laptop? If only the laptop, the tower can have no GitHub login at all.
-4. **Token expiry:** 90 days, or longer?
+1. **The App's name:** `homefleet-claude`, or something else?
+
+Settled on 2026-12-12:
+
+- A GitHub App, not a machine account.
+- Claude sessions on the tower push too, so the tower gets the key and the
+  script like the laptop.
+- Tags follow option A unless Hugo says otherwise.
+- The token-expiry question is replaced by replacing the private key yearly.
