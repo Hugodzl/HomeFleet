@@ -199,7 +199,8 @@ homefleet upgrade [--to <version> | --candidate <tag>] [--check] [--force]
     --candidate <tag> installs a release candidate (vX.Y.Z-rc.N), even
     over the same version when its bytes differ. --check only reports
     whether an upgrade is available; --force upgrades even while jobs
-    are running.
+    are running. Refused, with nothing installed, when the release's
+    engines.node excludes the running Node: upgrade Node, then retry.
 
 homefleet fleet upgrade [--to <version> | --candidate <tag>] [--nodes <name|id>...] [--force-local]
     Roll the latest signed release (or --to <version>, or the release
@@ -207,7 +208,9 @@ homefleet fleet upgrade [--to <version> | --candidate <tag>] [--nodes <name|id>.
     at a time, THIS node last, stopping at the first failure. --nodes
     limits it to the named peers (names or id prefixes); --force-local
     upgrades this node even while jobs run. Peers must have
-    "upgrade.allowRemote" enabled.
+    "upgrade.allowRemote" enabled. A node whose Node is outside the
+    release's engines.node refuses (peers are listed as refused and the
+    rollout goes on; this node refuses its own step).
 
 homefleet daemon start [--allow-packaged]
     Start THIS data dir's daemon in the background and wait until it

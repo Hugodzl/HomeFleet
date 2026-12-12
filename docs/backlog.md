@@ -263,10 +263,33 @@ not yet scheduled.
 - **`pnpm release:prep X.Y.Z`:** one script for the four-place version bump.
 - **OpenSSF Scorecard run:** explain the expected ceiling for a solo repo
   rather than chase it.
-- **`upgrade` checks the Node version first:** refuse a release whose
-  `engines.node` the running Node doesn't satisfy, with a clear message,
-  before installing. npm only warns on `engines`. Found when
-  `@peculiar/x509` 3 raised the floor to `^20.19.0 || >=22.12.0`.
+- ~~**`upgrade` checks the Node version first:**~~ **shipped in v0.8.1.**
+  Every node reads `engines.node` from the verified tarball's `package.json`
+  and refuses (`node-engines`) before installing; a refusing peer is listed
+  as refused and the rollout continues. Found when `@peculiar/x509` 3 raised
+  the floor to `^20.19.0 || >=22.12.0`.
+  - Follow-up: the dashboard's pre-rollout plan cannot predict this refusal
+    (`NodeInfo` carries no Node version), so a too-old peer still shows
+    "will upgrade" until it is pushed.
+
+Deferred from the PR 43 review (the `engines.node` check):
+
+- **Duplicate `package/package.json` in the tarball**
+  (`packages/daemon/src/upgrade/engines.ts`, `readTarballPackageJson`): the
+  check reads the first copy, npm installs the last. Only matters for a
+  signed tarball that has duplicates. Fix: use the last match, or refuse a
+  tarball with duplicates.
+- **Malformed `engines` values** (`checkNodeEngines`): `engines: null`, a
+  string or an array is refused as unreadable, while npm ignores them. Fix:
+  treat any non-object `engines` as "no `engines.node`".
+- **`upgrade --check` doesn't check the Node range**
+  (`packages/daemon/src/upgrade/coordinator.ts`, the check path): it reports
+  an upgrade as available, and the upgrade itself is then refused
+  `node-engines`. Fix: fetch and check before saying "available", or say
+  "available, needs Node X".
+- **Missing test:** a busy node, or a source checkout, on an old Node keeps
+  its own refusal message rather than the Node one. The code is right today
+  (the guards run before the Node check); only the test is missing.
 
 Deferred from PR 2 (release candidates):
 

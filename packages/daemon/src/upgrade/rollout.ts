@@ -10,7 +10,11 @@
  * Failure policy: a refusal, a too-old peer (404: no upgrade route) or an
  * unreachable peer is reported and the rollout CONTINUES; a peer that rolled
  * back, failed, or never came back STOPS it, because the same release is
- * likely to hurt the next node too. Self goes last so the coordinating daemon
+ * likely to hurt the next node too. One failure is a refusal: a peer whose
+ * Node is outside the release's `engines.node` can only tell after fetching
+ * the tarball, so it accepts the push and then records `failed` with code
+ * `node-engines`, having installed nothing; that peer is `refused` and the
+ * rollout continues. Self goes last so the coordinating daemon
  * is never down while peers are still being watched.
  *
  * A failure is recognized without comparing clocks: the peer's `lastUpgrade`
@@ -165,7 +169,8 @@ function sameRecord(a: LastUpgrade, b: LastUpgrade | undefined): boolean {
     a.at === b.at &&
     a.outcome === b.outcome &&
     a.version === b.version &&
-    a.reason === b.reason
+    a.reason === b.reason &&
+    a.code === b.code
   );
 }
 
@@ -504,6 +509,14 @@ export class FleetRollout {
         (last.outcome === "rolled-back" || last.outcome === "failed") &&
         !sameRecord(last, before)
       ) {
+        if (last.outcome === "failed" && last.code === "node-engines") {
+          // The peer turned the release down for its own Node, after
+          // fetching it and before installing anything: nothing says the
+          // release hurts the next node, so carry on.
+          peer.state = "refused";
+          if (last.reason !== undefined) peer.reason = last.reason;
+          return true;
+        }
         peer.state = last.outcome;
         if (last.reason !== undefined) peer.reason = last.reason;
         return false;

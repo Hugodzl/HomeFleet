@@ -70,6 +70,8 @@ export interface UpgradeResult {
   to: string;
   outcome: UpgradeOutcome;
   reason?: string;
+  /** The UpgradeError code of a failure (e.g. `node-engines`), when known. */
+  code?: string;
   /** Epoch ms when the updater finished. */
   at: number;
 }
@@ -77,13 +79,14 @@ export interface UpgradeResult {
 /**
  * Maps the on-disk result (epoch ms, from/to) to its wire shape for
  * NodeInfo: `to` becomes `version` and `at` an ISO 8601 UTC string. `reason`
- * is omitted (not undefined) when absent.
+ * and `code` are omitted (not undefined) when absent.
  */
 export function toLastUpgrade(result: UpgradeResult): LastUpgrade {
   return {
     version: result.to,
     outcome: result.outcome,
     ...(result.reason === undefined ? {} : { reason: result.reason }),
+    ...(result.code === undefined ? {} : { code: result.code }),
     at: new Date(result.at).toISOString(),
   };
 }
@@ -265,6 +268,7 @@ export function readUpgradeResultSync(
       to: json.to,
       outcome: json.outcome as UpgradeOutcome,
       ...(typeof json.reason === "string" ? { reason: json.reason } : {}),
+      ...(typeof json.code === "string" ? { code: json.code } : {}),
       at: json.at,
     };
   } catch {

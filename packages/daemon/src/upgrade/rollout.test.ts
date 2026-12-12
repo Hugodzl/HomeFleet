@@ -296,6 +296,50 @@ describe("FleetRollout", () => {
     expect(h.calls).not.toContain("push(p2)");
   });
 
+  it("a peer whose Node is outside the release's engines.node is refused and the rollout carries on", async () => {
+    const h = setup([entry("p1", "0.5.0"), entry("p2", "0.5.0")]);
+    const reason =
+      "HomeFleet 0.5.2 needs Node ^20.19.0 || >=22.12.0, but this node runs Node 20.11.1";
+    h.helloHook.set("p1", () => {
+      h.versions.set(
+        "p1",
+        info("0.5.0", {
+          version: TARGET,
+          outcome: "failed",
+          reason,
+          code: "node-engines",
+          at: new Date(h.clock.t).toISOString(),
+        }),
+      );
+    });
+    const s = await run(h);
+    expect(s.peers[0]).toMatchObject({ state: "refused", reason });
+    expect(s.peers[1]?.state).toBe("succeeded");
+    expect(h.calls).toContain("push(p2)");
+    expect(h.calls.at(-1)).toBe("upgradeSelf");
+    expect(s.self.state).toBe("restarting");
+  });
+
+  it("a fresh failed record with any other code still stops", async () => {
+    const h = setup([entry("p1", "0.5.0"), entry("p2", "0.5.0")]);
+    h.helloHook.set("p1", () => {
+      h.versions.set(
+        "p1",
+        info("0.5.0", {
+          version: TARGET,
+          outcome: "failed",
+          reason: "could not download",
+          code: "fetch-failed",
+          at: new Date(h.clock.t).toISOString(),
+        }),
+      );
+    });
+    const s = await run(h);
+    expect(s.peers[0]).toMatchObject({ state: "failed" });
+    expect(s.state).toBe("stopped");
+    expect(h.calls).not.toContain("push(p2)");
+  });
+
   it("a peer that comes back newer than the target counts as succeeded", async () => {
     const h = setup([entry("p1", "0.5.0")]);
     h.helloHook.set("p1", () => h.versions.set("p1", info("0.5.3")));

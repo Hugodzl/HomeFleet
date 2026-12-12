@@ -131,7 +131,10 @@ To upgrade the whole fleet from one node, run `homefleet fleet upgrade`
 (optionally `--to <version>`, or `--nodes <name|id>…` to pick peers). The
 daemon rolls the release out sequentially, peers first and this node last,
 and stops at the first rollback, failure or timeout; a peer that refuses or
-is too old is reported and skipped. A peer takes the push only if its config
+is too old is reported and skipped. Every node checks the release's
+`engines.node` against the Node it runs before installing anything, and refuses
+with the required range and its Node version when it is too old (npm itself
+only warns): upgrade Node there, then upgrade again. A peer takes the push only if its config
 has `"upgrade": { "allowRemote": true }` (off by default) and it already runs
 v0.5.2 or later, so older nodes make that hop with a local `homefleet upgrade`.
 
