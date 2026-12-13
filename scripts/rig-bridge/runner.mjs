@@ -43,6 +43,12 @@ import { fileURLToPath } from "node:url";
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** Release candidate tags only. */
 export const TAG_PATTERN = /^v\d+\.\d+\.\d+-rc\.\d+$/;
+/**
+ * A request older than this is refused, never run. Its age counts from the
+ * OLDER of its `createdAt` and its file's mtime, so neither a stale file
+ * with a fresh `createdAt` nor a future `createdAt` extends its life.
+ */
+export const REQUEST_MAX_AGE_MS = 5 * 60_000;
 /** A lock older than this is stale whatever its pid says. */
 export const LOCK_STALE_MS = 90 * 60_000;
 /** Requests larger than this are refused unread. */
@@ -99,13 +105,19 @@ export function validateRequest(fileId, body) {
     return { ok: false, error: "request must be a JSON object" };
   }
   const keys = Object.keys(body).sort();
-  if (keys.join(",") !== "action,args,id") {
+  if (keys.join(",") !== "action,args,createdAt,id") {
     return {
       ok: false,
-      error: `request must have exactly the keys id, action, args (got ${keys.join(", ") || "none"})`,
+      error: `request must have exactly the keys id, action, args, createdAt (got ${keys.join(", ") || "none"})`,
     };
   }
-  const { id, action, args } = body;
+  const { id, action, args, createdAt } = body;
+  if (
+    typeof createdAt !== "string" ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
+    return { ok: false, error: "createdAt must be an ISO date string" };
+  }
   if (id !== fileId) {
     return {
       ok: false,
@@ -132,7 +144,7 @@ export function validateRequest(fileId, body) {
   if (argError !== null) {
     return { ok: false, error: argError };
   }
-  return { ok: true, request: { id, action, args: [...args] } };
+  return { ok: true, request: { id, action, args: [...args], createdAt } };
 }
 
 /**
@@ -523,7 +535,9 @@ async function pickRequest(requestsDir, outRoot, log) {
 }
 
 /**
- * Handles at most one request. Options:
+ * Runs at most one action: the oldest pending request that is valid, fresh
+ * and allowed. Older requests that are refused get their result on the way.
+ * Options:
  * - bridgeDir, homefleetJs: as the CLI flags;
  * - expectSha256 + selfPath: the hash check (skipHashCheck: tests only, and
  *   unreachable from the CLI);
@@ -552,134 +566,188 @@ export async function runOnce(options) {
     );
 
   const runnerSha256 = sha256File(selfPath);
-  if (!skipHashCheck && runnerSha256 !== expectSha256) {
-    const error = `runner sha256 ${runnerSha256} does not match the installed ${expectSha256}; reinstall with register-task.ps1`;
-    await log({ event: "refused", error });
-    return { processed: null, refused: error };
-  }
-
-  const id = await pickRequest(requestsDir, outRoot, log);
-  if (id === null) {
-    await log({ event: "idle" });
-    return { processed: null };
-  }
+  const hashError =
+    !skipHashCheck && runnerSha256 !== expectSha256
+      ? `runner sha256 ${runnerSha256} does not match the installed ${expectSha256}; reinstall with register-task.ps1`
+      : null;
+  if (hashError !== null) await log({ event: "refused", error: hashError });
 
   const lockPath = path.join(bridgeDir, "runner.lock");
   const lock = await takeLock(lockPath, log, now);
   try {
-    // Claim: a fresh out dir (fails if another run claimed it), then move
-    // the request into it.
-    const outDir = path.join(outRoot, id);
-    await mkdir(outRoot, { recursive: true });
-    try {
-      await mkdir(outDir);
-      await rename(
-        path.join(requestsDir, `${id}.json`),
-        path.join(outDir, "request.json"),
-      );
-    } catch (error) {
-      await log({ event: "claim-failed", id, error: String(error?.message) });
-      return { processed: null };
-    }
-
-    const startedAt = new Date(now()).toISOString();
-    const result = {
-      id,
-      action: null,
-      args: null,
-      exitCode: null,
-      timedOut: false,
-      note: null,
-      startedAt,
-      endedAt: null,
-      error: null,
-      runnerSha256,
-      stdout: null,
-      stderr: null,
-      output: null,
-    };
-    const finish = async () => {
-      result.endedAt = new Date(now()).toISOString();
-      await writeJsonAtomic(path.join(outDir, "result.json"), result);
-      await log({
-        event: "done",
+    // Oldest first. Every request this run refuses gets a result and the
+    // loop goes on; the first one that actually runs ends the run.
+    let handled = 0;
+    for (;;) {
+      const id = await pickRequest(requestsDir, outRoot, log);
+      if (id === null) break;
+      handled += 1;
+      const ran = await handleRequest({
         id,
-        action: result.action,
-        exitCode: result.exitCode,
-        error: result.error,
+        requestsDir,
+        outRoot,
+        log,
+        now,
+        runnerSha256,
+        refusal:
+          hashError !== null
+            ? `refused: ${hashError}`
+            : lock === "busy"
+              ? "another run holds the bridge lock; nothing was run. Retry when it is done (see runs.log)"
+              : null,
+        run: { homefleetJs, env, timeoutsMs, packageQuery },
       });
-      return { processed: id };
-    };
-
-    const requestFile = path.join(outDir, "request.json");
-    let body;
-    try {
-      if ((await stat(requestFile)).size > MAX_REQUEST_BYTES) {
-        throw new Error(`request is over ${MAX_REQUEST_BYTES} bytes`);
+      if (ran) {
+        return hashError !== null
+          ? { processed: null, refused: hashError }
+          : { processed: id };
       }
-      body = JSON.parse(await readFile(requestFile, "utf8"));
-    } catch (error) {
-      result.error = `invalid request JSON: ${error?.message}`;
-      return await finish();
     }
-    if (body && typeof body === "object") {
-      if (typeof body.action === "string") result.action = body.action;
-      if (Array.isArray(body.args)) result.args = body.args;
-    }
-    const checked = validateRequest(id, body);
-    if (!checked.ok) {
-      result.error = checked.error;
-      return await finish();
-    }
-    if (lock === "busy") {
-      result.error =
-        "another run holds the bridge lock; nothing was run. Retry when it is done (see runs.log)";
-      return await finish();
-    }
-
-    const { action, args } = checked.request;
-    const spec = ACTIONS.get(action);
-    const timeoutMs = timeoutsMs[action] ?? spec.timeoutMs;
-    if (spec.argv) {
-      const run = await runHomefleet({
-        homefleetJs,
-        argv: spec.argv(args),
-        env,
-        timeoutMs,
-        outDir,
-      });
-      result.exitCode = run.code;
-      result.timedOut = run.timedOut;
-      result.stdout = "stdout.txt";
-      result.stderr = "stderr.txt";
-      if (run.timedOut) {
-        result.error = `timed out after ${timeoutMs} ms; the homefleet CLI was killed`;
-        result.note = spec.timeoutNote ?? null;
-      } else if (run.spawnError) {
-        result.error = `could not start homefleet: ${run.spawnError.message}`;
-      }
-      return await finish();
-    }
-
-    try {
-      result.output =
-        action === "probe"
-          ? await probe(id, env, packageQuery)
-          : await collect(resolveDataDir(env, process.platform));
-      result.exitCode = 0;
-    } catch (error) {
-      result.exitCode = 1;
-      result.error = `${action} failed: ${error?.message}`;
-    }
-    await writeFile(
-      path.join(outDir, "stdout.txt"),
-      `${JSON.stringify(result.output, null, 2)}\n`,
-    );
-    result.stdout = "stdout.txt";
-    return await finish();
+    if (handled === 0) await log({ event: "idle" });
+    return hashError !== null
+      ? { processed: null, refused: hashError }
+      : { processed: null };
   } finally {
     if (lock === "taken") await rm(lockPath, { force: true });
   }
+}
+
+/**
+ * Claims one request and writes its result. Returns true when an action
+ * ran, false when the request was refused (or claimed by someone else).
+ */
+async function handleRequest({
+  id,
+  requestsDir,
+  outRoot,
+  log,
+  now,
+  runnerSha256,
+  refusal,
+  run: { homefleetJs, env, timeoutsMs, packageQuery },
+}) {
+  // Claim: a fresh out dir (fails if another run claimed it), then move the
+  // request into it. A trigger cancels by renaming the request away, so a
+  // failed rename means it was cancelled: drop the empty out dir.
+  const outDir = path.join(outRoot, id);
+  const pending = path.join(requestsDir, `${id}.json`);
+  await mkdir(outRoot, { recursive: true });
+  let mtimeMs;
+  try {
+    await mkdir(outDir);
+  } catch (error) {
+    await log({ event: "claim-failed", id, error: String(error?.message) });
+    return false;
+  }
+  try {
+    mtimeMs = (await stat(pending)).mtimeMs;
+    await rename(pending, path.join(outDir, "request.json"));
+  } catch (error) {
+    await rm(outDir, { recursive: true, force: true });
+    await log({ event: "claim-failed", id, error: String(error?.message) });
+    return false;
+  }
+
+  const result = {
+    id,
+    action: null,
+    args: null,
+    exitCode: null,
+    timedOut: false,
+    note: null,
+    startedAt: new Date(now()).toISOString(),
+    endedAt: null,
+    error: null,
+    runnerSha256,
+    stdout: null,
+    stderr: null,
+    output: null,
+  };
+  const finish = async (ran) => {
+    result.endedAt = new Date(now()).toISOString();
+    await writeJsonAtomic(path.join(outDir, "result.json"), result);
+    await log({
+      event: "done",
+      id,
+      action: result.action,
+      exitCode: result.exitCode,
+      error: result.error,
+    });
+    return ran;
+  };
+
+  const requestFile = path.join(outDir, "request.json");
+  let body;
+  try {
+    if ((await stat(requestFile)).size > MAX_REQUEST_BYTES) {
+      throw new Error(`request is over ${MAX_REQUEST_BYTES} bytes`);
+    }
+    body = JSON.parse(await readFile(requestFile, "utf8"));
+  } catch (error) {
+    result.error = `invalid request JSON: ${error?.message}`;
+    return finish(false);
+  }
+  if (body && typeof body === "object") {
+    if (typeof body.action === "string") result.action = body.action;
+    if (Array.isArray(body.args)) result.args = body.args;
+  }
+  if (refusal !== null) {
+    result.error = refusal;
+    return finish(false);
+  }
+  const checked = validateRequest(id, body);
+  if (!checked.ok) {
+    result.error = checked.error;
+    return finish(false);
+  }
+  const { action, args, createdAt } = checked.request;
+  const bornMs = Math.min(Date.parse(createdAt), mtimeMs);
+  const ageMs = now() - bornMs;
+  if (ageMs > REQUEST_MAX_AGE_MS) {
+    result.error = `refused: expired (${Math.round(ageMs / 1000)} s old, the limit is ${REQUEST_MAX_AGE_MS / 1000} s); nothing was run`;
+    return finish(false);
+  }
+
+  const spec = ACTIONS.get(action);
+  const timeoutMs = timeoutsMs[action] ?? spec.timeoutMs;
+  if (spec.argv) {
+    const proc = await runHomefleet({
+      homefleetJs,
+      argv: spec.argv(args),
+      env,
+      timeoutMs,
+      outDir,
+    });
+    result.exitCode = proc.code;
+    result.timedOut = proc.timedOut;
+    result.stdout = "stdout.txt";
+    result.stderr = "stderr.txt";
+    if (proc.timedOut) {
+      result.error = `timed out after ${timeoutMs} ms; the homefleet CLI was killed`;
+      result.note = spec.timeoutNote ?? null;
+    } else if (proc.spawnError) {
+      result.error = `could not start homefleet: ${proc.spawnError.message}`;
+    }
+    return finish(true);
+  }
+
+  try {
+    result.output =
+      action === "probe"
+        ? await probe(id, env, packageQuery)
+        : await collect(resolveDataDir(env, process.platform));
+    result.exitCode = 0;
+  } catch (error) {
+    result.exitCode = 1;
+    result.error = `${action} failed: ${error?.message}`;
+    if (error?.output !== undefined) result.output = error.output;
+  }
+  await writeFile(
+    path.join(outDir, "stdout.txt"),
+    `${JSON.stringify(result.output, null, 2)}\n`,
+  );
+  result.stdout = "stdout.txt";
+  return finish(true);
 }
 
 const USAGE = `usage:

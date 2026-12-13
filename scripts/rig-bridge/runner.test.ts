@@ -25,6 +25,7 @@ import { installRunner } from "./install.mjs";
 import {
   collect,
   LOCK_STALE_MS,
+  REQUEST_MAX_AGE_MS,
   ROLLOUT_TIMEOUT_NOTE,
   resolveDataDir,
   runOnce,
@@ -61,11 +62,27 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+/** Adds a fresh `createdAt` to an object body that has none. */
+function withCreatedAt(body: unknown): unknown {
+  return body !== null &&
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    !("createdAt" in body)
+    ? { ...body, createdAt: new Date().toISOString() }
+    : body;
+}
+
 async function writeRequest(fileId: string, body: unknown): Promise<void> {
   await writeFile(
     path.join(bridgeDir, "requests", `${fileId}.json`),
-    typeof body === "string" ? body : JSON.stringify(body),
+    typeof body === "string" ? body : JSON.stringify(withCreatedAt(body)),
   );
+}
+
+/** Backdates a pending request file's mtime. */
+async function ageRequest(fileId: string, ms: number): Promise<void> {
+  const past = new Date(Date.now() - ms);
+  await utimes(path.join(bridgeDir, "requests", `${fileId}.json`), past, past);
 }
 
 async function readResult(id: string): Promise<Record<string, unknown>> {
@@ -143,24 +160,32 @@ describe("validateRequest", () => {
     [[], false],
     [null, false],
   ])("%j → ok=%s", (body, ok) => {
-    expect(validateRequest("a1", body).ok).toBe(ok);
+    expect(validateRequest("a1", withCreatedAt(body)).ok).toBe(ok);
+  });
+
+  test.each([
+    [{ id: "a1", action: "status", args: [] }],
+    [{ id: "a1", action: "status", args: [], createdAt: "yesterday" }],
+    [{ id: "a1", action: "status", args: [], createdAt: 1 }],
+  ])("a missing or unparseable createdAt is refused: %j", (body) => {
+    expect(validateRequest("a1", body).ok).toBe(false);
   });
 
   test("the body id must equal the file name id", () => {
-    const result = validateRequest("a1", {
-      id: "b2",
-      action: "status",
-      args: [],
-    });
+    const result = validateRequest(
+      "a1",
+      withCreatedAt({ id: "b2", action: "status", args: [] }),
+    );
     expect(result).toMatchObject({ ok: false });
   });
 
   test.each(["..\\x", "../x", "a/b", "a\\b", "C:x", "", "a.b", "x".repeat(65)])(
     "an id like %j is refused",
     (id) => {
-      expect(validateRequest(id, { id, action: "status", args: [] }).ok).toBe(
-        false,
-      );
+      expect(
+        validateRequest(id, withCreatedAt({ id, action: "status", args: [] }))
+          .ok,
+      ).toBe(false);
     },
   );
 });
@@ -377,6 +402,89 @@ describe("runOnce", () => {
   });
 });
 
+describe("request expiry (review finding 1)", () => {
+  const DAY = 24 * 60 * 60_000;
+
+  test("a 3-day-old upgrade request is refused as expired and the new probe runs", async () => {
+    // The reviewer's scenario: a request left behind by a killed trigger.
+    await writeRequest("old1", {
+      id: "old1",
+      action: "fleet-upgrade-candidate",
+      args: ["v0.8.1-rc.1"],
+      createdAt: new Date(Date.now() - 3 * DAY).toISOString(),
+    });
+    await ageRequest("old1", 3 * DAY);
+    const localAppData = path.join(root, "lad");
+    await mkdir(localAppData);
+    await writeRequest("new1", { id: "new1", action: "probe", args: [] });
+
+    const outcome = await runOnce(
+      baseOptions({
+        env: { ...process.env, LOCALAPPDATA: localAppData },
+        packageQuery: async () => ({ code: 15700, packageFullName: null }),
+      }),
+    );
+
+    const old = await readResult("old1");
+    expect(old).toMatchObject({
+      action: "fleet-upgrade-candidate",
+      exitCode: null,
+    });
+    expect(String(old.error)).toMatch(/^refused: expired/);
+    // The fake homefleet never ran for it.
+    expect(existsSync(path.join(bridgeDir, "out", "old1", "stdout.txt"))).toBe(
+      false,
+    );
+    expect(outcome.processed).toBe("new1");
+    expect(await readResult("new1")).toMatchObject({
+      action: "probe",
+      exitCode: 0,
+    });
+  });
+
+  test("an old mtime expires a request even with a fresh createdAt", async () => {
+    await writeRequest("e1", { id: "e1", action: "status", args: [] });
+    await ageRequest("e1", REQUEST_MAX_AGE_MS + 60_000);
+    await runOnce(baseOptions());
+    expect(String((await readResult("e1")).error)).toMatch(/expired/);
+    expect(existsSync(path.join(bridgeDir, "out", "e1", "stdout.txt"))).toBe(
+      false,
+    );
+  });
+
+  test("an old createdAt expires a request even with a fresh mtime", async () => {
+    await writeRequest("e2", {
+      id: "e2",
+      action: "status",
+      args: [],
+      createdAt: new Date(
+        Date.now() - REQUEST_MAX_AGE_MS - 60_000,
+      ).toISOString(),
+    });
+    await runOnce(baseOptions());
+    expect(String((await readResult("e2")).error)).toMatch(/expired/);
+  });
+
+  test("a future createdAt doesn't extend a request's life", async () => {
+    await writeRequest("e3", {
+      id: "e3",
+      action: "status",
+      args: [],
+      createdAt: new Date(Date.now() + 365 * DAY).toISOString(),
+    });
+    await ageRequest("e3", REQUEST_MAX_AGE_MS + 60_000);
+    await runOnce(baseOptions());
+    expect(String((await readResult("e3")).error)).toMatch(/expired/);
+  });
+
+  test("a request within the window runs", async () => {
+    await writeRequest("e4", { id: "e4", action: "status", args: [] });
+    await ageRequest("e4", REQUEST_MAX_AGE_MS - 60_000);
+    await runOnce(baseOptions());
+    expect(await readResult("e4")).toMatchObject({ exitCode: 0, error: null });
+  });
+});
+
 describe("lock", () => {
   const lockPath = () => path.join(bridgeDir, "runner.lock");
 
@@ -481,18 +589,29 @@ describe("hash check (installed copy, run as the task runs it)", () => {
     });
   });
 
-  test("an edited installed copy refuses to start and runs nothing", async () => {
+  test("an edited installed copy runs nothing but answers every pending request (review finding 3)", async () => {
     const { runner, sha256 } = await install();
     await writeFile(runner, `${await readFile(runner, "utf8")}\n// edited\n`);
     await writeRequest("h2", { id: "h2", action: "status", args: [] });
+    await writeRequest("h3", { id: "h3", action: "status", args: [] });
     const proc = runInstalled(runner, sha256);
     expect(proc.status).not.toBe(0);
     expect(proc.stderr).toMatch(/sha256/);
-    expect(existsSync(path.join(bridgeDir, "out", "h2"))).toBe(false);
-    expect(existsSync(path.join(bridgeDir, "requests", "h2.json"))).toBe(true);
-    expect((await readRunsLog()).at(-1)).toMatchObject({
-      event: "refused",
-    });
+    for (const id of ["h2", "h3"]) {
+      const result = await readResult(id);
+      expect(result.exitCode).toBeNull();
+      expect(String(result.error)).toMatch(
+        /^refused: runner sha256 .* does not match/,
+      );
+      // Nothing ran: the fake homefleet would have written stdout.txt.
+      expect(existsSync(path.join(bridgeDir, "out", id, "stdout.txt"))).toBe(
+        false,
+      );
+      expect(existsSync(path.join(bridgeDir, "requests", `${id}.json`))).toBe(
+        false,
+      );
+    }
+    expect((await readRunsLog()).some((e) => e.event === "refused")).toBe(true);
   });
 
   test("a missing --expect-sha256 refuses to start", async () => {

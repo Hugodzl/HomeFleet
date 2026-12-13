@@ -81,7 +81,7 @@ export async function trigger({
   pollMs = 500,
   id = newRequestId(),
 }) {
-  const request = { id, action, args };
+  const request = { id, action, args, createdAt: new Date().toISOString() };
   const checked = validateRequest(id, request);
   if (!checked.ok) {
     return { status: "refused-locally", id: null, message: checked.error };
