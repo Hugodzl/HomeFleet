@@ -74,11 +74,13 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   and its mtime set ahead) gets `refused: future-dated`, since it would
   otherwise never age. This is what stops a request left behind by a killed
   trigger from running at some later trigger.
-- **A claim that fails ends the run.** If a request can't be moved into its
-  out folder (say another process holds the file), the runner logs one
-  `claim-failed` line with `"stopped": true` and ends the run; the request
-  stays pending. Only ENOENT, meaning the trigger cancelled it first, lets
-  the run go on to the next request.
+- **A claim that fails ends the run.** If another process holds a request
+  file (EBUSY, EPERM or EACCES, say an antivirus scan of the new file), the
+  runner retries the claim for up to 3 seconds. If it still can't move the
+  request into its out folder, it logs one `claim-failed` line with
+  `"stopped": true` and ends the run; the request stays pending. Only
+  ENOENT, meaning the trigger cancelled it first, lets the run go on to the
+  next request.
 - **No shell.** `homefleet` is started as `node <homefleet.js> <argv…>`, with
   argv built by the runner from validated args.
 - **One run at a time.** The task is registered with `IgnoreNew`: while a run
@@ -221,8 +223,10 @@ Options: `--bridge-dir`, `--task-name`, `--timeout-s`. The helper:
    file name, or an age verdict of expired or future-dated (the runner's
    own `requestAge` rule). Each one is moved into `requests\cancelled\` and
    reported as swept;
-4. sends nothing when a **fresh** request is still pending, since another
-   trigger may be using it;
+4. sends nothing while any request is still pending
+   (`pending-requests`). The message lists each file with its reason:
+   either fresh (another trigger may be waiting on it), or one the sweep
+   would have moved but couldn't because another process holds it;
 5. writes the request (with `createdAt`) and runs `schtasks /Run`;
 6. waits for `result.json` and prints it with the captured output.
 
@@ -230,7 +234,9 @@ If the task hasn't claimed the request within 60 seconds, or `schtasks`
 fails, the helper cancels it with one rename into `requests\cancelled\`.
 The runner claims with a rename of the same file, so only one of the two
 can win. If the runner won, the helper reports nothing as cancelled and
-keeps waiting for the result.
+keeps waiting for the result. If the file is gone because another
+trigger's sweep moved it into `requests\cancelled\`, the helper reports
+`cancelled`.
 
 If the cancel can't happen because another process holds the request file,
 the helper retries for 3 seconds. After that it keeps polling for a result
@@ -253,7 +259,7 @@ Statuses and exit codes:
 | 1 | `done` | The action ran and failed, or the runner refused it (invalid, expired, future-dated, hash mismatch). The `result.json` `error` says which. |
 | 1 | `refused-locally` | The helper's own validation refused the request; nothing was written. |
 | 1 | `busy` | `runner.lock` is held; nothing was sent. |
-| 1 | `pending-requests` | A fresh request is still pending; nothing was sent. |
+| 1 | `pending-requests` | A request is still pending (fresh, or held so the sweep couldn't move it); nothing was sent. The message gives each file's reason. |
 | 1 | `trigger-failed` | `schtasks /Run` failed and the request was cancelled. |
 | 1 | `cancelled` | The task never picked the request up, and it was cancelled. |
 | 2 | (none) | A usage error. |

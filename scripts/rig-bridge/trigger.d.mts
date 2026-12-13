@@ -37,7 +37,10 @@ export function cancelRequest(
 export function sweepPending(
   requestsDir: string,
   options?: { now?: () => number; cancelRetryMs?: number },
-): Promise<{ swept: { file: string; reason: string }[]; pending: string[] }>;
+): Promise<{
+  swept: { file: string; reason: string }[];
+  pending: { file: string; reason: string }[];
+}>;
 
 export function trigger(options: {
   bridgeDir?: string;

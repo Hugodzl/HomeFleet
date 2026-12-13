@@ -6,21 +6,31 @@
  *     [--bridge-dir D:\HomeFleetRig] [--task-name "HomeFleet Rig Bridge"]
  *     [--timeout-s <seconds>]
  *
- * Writes `<bridge>/requests/<id>.json`, runs `schtasks /Run /TN <task>`,
- * waits for `<bridge>/out/<id>/result.json` and prints it with the captured
- * stdout/stderr.
+ * One call:
+ * 1. validates the request locally (refused-locally);
+ * 2. sends nothing while `runner.lock` is held (busy);
+ * 3. sweeps pending requests the runner would refuse anyway (a bad id, or
+ *    expired / future-dated by the runner's requestAge) into
+ *    `requests/cancelled/`, then sends nothing while any other request is
+ *    still pending (pending-requests, each file with its reason);
+ * 4. writes `requests/<id>.json` (with createdAt) and runs
+ *    `schtasks /Run /TN <task>` (trigger-failed, with the request cancelled,
+ *    if that fails);
+ * 5. waits for `out/<id>/result.json` and prints it with the captured
+ *    stdout/stderr (done).
  *
- * It sends nothing while `runner.lock` is held (busy) or another request is
- * pending. A request the task doesn't pick up within the pickup timeout
- * (60 s) is cancelled with one rename into `requests/cancelled/`; if the
- * runner's claim won that race, the helper keeps waiting for its result.
+ * A request the task doesn't claim within the pickup timeout (60 s) is
+ * cancelled with one rename into `requests/cancelled/` (cancelled). If the
+ * runner's claim won that race, the helper keeps waiting (timeout once a
+ * taken request runs past its deadline). If something holds the file, the
+ * cancel is retried until the request expires, then reported as
+ * cancel-failed: it may still run.
  *
- * Exit code: 0 when the action ran and exited 0; 1 when it failed, was
- * refused, was busy, or was cancelled; 3 when a taken request didn't finish
- * in time; 5 when the request couldn't be cancelled (a held file) and may
- * still run; 4 when the runner timed out
- * the homefleet CLI of a rollout (outcome unknown: check rolloutStatus with
- * `collect`); 2 on a usage error.
+ * Exit code: 0 done and the action exited 0; 1 done but failed or refused
+ * by the runner, or refused-locally, busy, pending-requests, trigger-failed,
+ * cancelled; 2 a usage error; 3 timeout; 4 a fleet-upgrade-candidate whose
+ * homefleet CLI timed out (outcome unknown: check rolloutStatus with
+ * `collect`); 5 cancel-failed.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -134,7 +144,8 @@ export async function cancelRequest(
 /**
  * Cancels pending requests the runner would refuse anyway: a bad id, or an
  * age verdict (requestAge, the runner's own rule) of expired or
- * future-dated. Returns what it swept and what is still pending.
+ * future-dated. Returns what it swept and what is still pending, each with
+ * its reason.
  */
 export async function sweepPending(
   requestsDir,
@@ -166,12 +177,20 @@ export async function sweepPending(
       } catch {
         // Unreadable: its mtime alone decides.
       }
-      const { verdict } = requestAge({ createdAtMs, mtimeMs, now: now() });
-      if (verdict !== "fresh") reason = verdict;
-    }
-    if (reason === null) {
-      pending.push(name);
-      continue;
+      const { verdict, ageMs } = requestAge({
+        createdAtMs,
+        mtimeMs,
+        now: now(),
+      });
+      if (verdict !== "fresh") {
+        reason = verdict;
+      } else {
+        pending.push({
+          file: name,
+          reason: `fresh, ${Math.max(0, Math.round(ageMs / 1000))} s old: another trigger may be waiting on it`,
+        });
+        continue;
+      }
     }
     let c;
     try {
@@ -180,7 +199,13 @@ export async function sweepPending(
       c = { outcome: "busy" };
     }
     if (c.outcome === "cancelled") swept.push({ file: name, reason });
-    if (c.outcome === "busy") pending.push(name); // Still there: it still blocks.
+    if (c.outcome === "busy") {
+      // Still there, so it still blocks: say why it couldn't be moved.
+      pending.push({
+        file: name,
+        reason: `${reason}, but another process holds it, so it could not be moved${c.code ? ` (${c.code})` : ""}`,
+      });
+    }
   }
   return { swept, pending };
 }
@@ -233,7 +258,7 @@ export async function trigger({
       status: "pending-requests",
       id: null,
       swept,
-      message: `nothing was sent: ${pending.join(", ")} still waiting in ${requestsDir}, less than ${REQUEST_MAX_AGE_MS / 60_000} minutes old. Another trigger may be using it: wait for it to finish. A leftover is cancelled automatically once it is ${REQUEST_MAX_AGE_MS / 60_000} minutes old; to drop it now, move it into ${path.join(requestsDir, "cancelled")}`,
+      message: `nothing was sent: still pending in ${requestsDir}: ${pending.map((p) => `${p.file} (${p.reason})`).join("; ")}. A fresh request is cancelled automatically by a later trigger once it is ${REQUEST_MAX_AGE_MS / 60_000} minutes old; a held one once nothing holds it. To drop one now, move it into ${path.join(requestsDir, "cancelled")}`,
     };
   }
 

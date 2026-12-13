@@ -405,7 +405,7 @@ describe("trigger", () => {
       runTask: fakeTask([]),
     });
     expect(outcome.status).toBe("pending-requests");
-    expect(outcome.message).toMatch(/fresh-1\.json/);
+    expect(outcome.message).toMatch(/fresh-1\.json \(fresh, \d+ s old/);
     expect(outcome.message).not.toMatch(/next run refuses/);
     expect(pendingFiles()).toEqual(["fresh-1.json"]);
   });
@@ -562,7 +562,11 @@ describe.runIf(process.platform === "win32")(
           cancelRetryMs: 200,
         });
         expect(outcome.status).toBe("pending-requests");
-        expect(outcome.message).toMatch(/held-left\.json/);
+        // Named with its real reason, not as a fresh request (second re-review 4).
+        expect(outcome.message).toMatch(
+          /held-left\.json \(expired, but another process holds it/,
+        );
+        expect(outcome.message).not.toMatch(/less than/);
       } finally {
         await release();
       }
