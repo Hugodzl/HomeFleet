@@ -381,6 +381,38 @@ From the PR 42 review (release cache pruning):
   a prepare slower than 500 ms would still pass, so a regression could slip
   through on a slow machine (never a false failure).
 
+Rig bridge: follow-ups from the PR 47 review (`scripts/rig-bridge/`):
+
+- **Two runner instances at once aren't safe** (finding 7). This can't
+  happen today: the task is registered with `MultipleInstances IgnoreNew`.
+  It becomes must-fix if the task ever moves to `Parallel`.
+  - Taking over a stale lock is `rm` then create, so two runs can both take
+    it over.
+  - A reused pid keeps a dead run's lock "held" for up to 90 minutes
+    (`LOCK_STALE_MS`), so the trigger reports busy for that long.
+
+  The third gap the review named, picking the request before taking the
+  lock, was fixed in the PR: `runOnce` now takes the lock first. Fix: take
+  over with an atomic rename of the stale lock, and record the holder's
+  process start time next to its pid.
+- **The sweep calls every cancel error "held"** (final re-review;
+  `trigger.mjs`, `sweepPending`). It catches any `cancelRequest` error as
+  busy, so the `pending-requests` message says "another process holds it"
+  even when the error was something else. Fix: carry the error code
+  through, and say "could not be moved (<code>)" when it isn't EBUSY, EPERM
+  or EACCES.
+- **"Cancelled" doesn't say who cancelled** (final re-review). When another
+  trigger's sweep moved this trigger's request into `requests\cancelled\`,
+  the message still says "the bridge never picked up request X within N s,
+  so it was cancelled", as if this trigger did it. Fix: have
+  `cancelRequest` return a hint (moved here or found already moved), so the
+  message can say another trigger cancelled it as a leftover.
+- **No test for a request that expires during the claim retry** (final
+  re-review). The runner retries a held claim for up to 3 s, and the age
+  check runs after the claim, so a request that crosses its expiry while
+  held is refused. That's correct by reading but not pinned. Test: a held
+  file plus an injected `now` past expiry, expecting `refused: expired`.
+
 ## Known technical debt (from v0.1)
 
 Carried over from the [v0.1 release-polish devlog](../devlog/2026-07-09-v01-release-polish.md).
