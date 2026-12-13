@@ -1,5 +1,6 @@
 export const DEFAULT_BRIDGE_DIR: string;
 export const DEFAULT_TASK_NAME: string;
+export const DEFAULT_PICKUP_TIMEOUT_MS: number;
 
 export function newRequestId(date?: Date): string;
 
@@ -9,7 +10,14 @@ export function runScheduledTask(taskName: string): {
 };
 
 export interface TriggerOutcome {
-  status: "done" | "refused-locally" | "trigger-failed" | "timeout";
+  status:
+    | "done"
+    | "refused-locally"
+    | "busy"
+    | "pending-requests"
+    | "trigger-failed"
+    | "cancelled"
+    | "timeout";
   id: string | null;
   message?: string;
   // biome-ignore lint/suspicious/noExplicitAny: result.json is plain JSON
@@ -24,6 +32,7 @@ export function trigger(options: {
   action: string;
   args?: string[];
   timeoutMs?: number;
+  pickupTimeoutMs?: number;
   runTask?: (taskName: string) => { ok: boolean; output: string };
   pollMs?: number;
   id?: string;

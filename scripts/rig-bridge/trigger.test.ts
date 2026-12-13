@@ -2,8 +2,16 @@
  * The agent-side trigger helper, with a fake `schtasks` that runs the
  * runner in-process against a temp bridge dir. No scheduled task is used.
  */
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -28,6 +36,18 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
+
+/** The request files still waiting in requests\\. */
+function pendingFiles(): string[] {
+  const dir = path.join(bridgeDir, "requests");
+  return existsSync(dir)
+    ? readdirSync(dir).filter((name) => name.endsWith(".json"))
+    : [];
+}
+
+function cancelledFile(id: string): string {
+  return path.join(bridgeDir, "requests", "cancelled", `${id}.json`);
+}
 
 /** A fake `schtasks /Run`: starts the runner without waiting for it. */
 function fakeTask(calls: string[]) {
@@ -81,28 +101,95 @@ describe("trigger", () => {
     expect(existsSync(path.join(bridgeDir, "requests"))).toBe(false);
   });
 
-  test("a failed schtasks deletes the request so it can't run later", async () => {
+  test("a failed schtasks cancels the request so it can't run later", async () => {
     const outcome = await trigger({
       bridgeDir,
       action: "status",
+      id: "f1",
       runTask: () => ({ ok: false, output: "ERROR: task not found" }),
     });
     expect(outcome.status).toBe("trigger-failed");
     expect(outcome.message).toMatch(/task not found/);
-    expect(await readdir(path.join(bridgeDir, "requests"))).toEqual([]);
+    expect(pendingFiles()).toEqual([]);
+    expect(existsSync(cancelledFile("f1"))).toBe(true);
   });
 
-  test("a timeout with the request never taken deletes it", async () => {
+  test("a request the task never picks up is cancelled at the pickup timeout", async () => {
+    // What IgnoreNew does to a schtasks /Run during a run: exit 0, no run.
     const outcome = await trigger({
       bridgeDir,
       action: "status",
+      id: "n1",
       runTask: () => ({ ok: true, output: "SUCCESS" }),
-      timeoutMs: 100,
+      pickupTimeoutMs: 100,
+      timeoutMs: 10_000,
       pollMs: 20,
     });
-    expect(outcome.status).toBe("timeout");
-    expect(outcome.message).toMatch(/never took/);
-    expect(await readdir(path.join(bridgeDir, "requests"))).toEqual([]);
+    expect(outcome.status).toBe("cancelled");
+    expect(outcome.message).toMatch(/never picked up/);
+    expect(pendingFiles()).toEqual([]);
+    expect(existsSync(cancelledFile("n1"))).toBe(true);
+  });
+
+  test("a runner that claims the request first wins the cancel race, and the trigger keeps waiting (review finding 4)", async () => {
+    const id = "race-1";
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      id,
+      runTask: () => {
+        // A runner claims at once but finishes only after the pickup timeout.
+        const outDir = path.join(bridgeDir, "out", id);
+        mkdirSync(outDir, { recursive: true });
+        renameSync(
+          path.join(bridgeDir, "requests", `${id}.json`),
+          path.join(outDir, "request.json"),
+        );
+        setTimeout(() => {
+          writeFileSync(
+            path.join(outDir, "result.json"),
+            JSON.stringify({ id, exitCode: 0, error: null, note: null }),
+          );
+        }, 250);
+        return { ok: true, output: "SUCCESS" };
+      },
+      pickupTimeoutMs: 50,
+      timeoutMs: 10_000,
+      pollMs: 20,
+    });
+    expect(outcome.status).toBe("done");
+    expect(outcome.result).toMatchObject({ id, exitCode: 0 });
+    expect(existsSync(cancelledFile(id))).toBe(false);
+  });
+
+  test("the cancel never reports 'cancelled' for a request the real runner took", async () => {
+    // The real runner, started late (after the pickup timeout): whichever
+    // rename wins, the outcome and the files agree.
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      id: "race-2",
+      runTask: () => {
+        setTimeout(() => {
+          void runOnce({
+            bridgeDir,
+            homefleetJs: fakeHomefleet,
+            skipHashCheck: true,
+          });
+        }, 60);
+        return { ok: true, output: "SUCCESS" };
+      },
+      pickupTimeoutMs: 60,
+      timeoutMs: 10_000,
+      pollMs: 10,
+    });
+    if (outcome.status === "cancelled") {
+      expect(existsSync(cancelledFile("race-2"))).toBe(true);
+      expect(existsSync(path.join(bridgeDir, "out", "race-2"))).toBe(false);
+    } else {
+      expect(outcome.status).toBe("done");
+      expect(existsSync(cancelledFile("race-2"))).toBe(false);
+    }
   });
 
   test("a timeout after the request was taken keeps it and says so", async () => {
@@ -113,14 +200,87 @@ describe("trigger", () => {
       id,
       runTask: () => {
         // Claimed by a runner that hasn't finished.
-        void mkdir(path.join(bridgeDir, "out", id), { recursive: true });
+        const outDir = path.join(bridgeDir, "out", id);
+        mkdirSync(outDir, { recursive: true });
+        renameSync(
+          path.join(bridgeDir, "requests", `${id}.json`),
+          path.join(outDir, "request.json"),
+        );
         return { ok: true, output: "SUCCESS" };
       },
-      timeoutMs: 150,
+      pickupTimeoutMs: 50,
+      timeoutMs: 200,
       pollMs: 20,
     });
     expect(outcome.status).toBe("timeout");
     expect(outcome.message).toMatch(/has not finished/);
+  });
+
+  test("a held runner.lock fails at once as busy and writes nothing (review finding 2)", async () => {
+    await writeFile(
+      path.join(bridgeDir, "runner.lock"),
+      JSON.stringify({ pid: process.pid, at: new Date().toISOString() }),
+    );
+    const calls: string[] = [];
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      runTask: fakeTask(calls),
+    });
+    expect(outcome.status).toBe("busy");
+    expect(outcome.message).toMatch(/another run/);
+    expect(calls).toEqual([]);
+    expect(pendingFiles()).toEqual([]);
+  });
+
+  test("a stale runner.lock doesn't block the trigger", async () => {
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(
+      path.join(bridgeDir, "runner.lock"),
+      JSON.stringify({ pid: dead, at: new Date().toISOString() }),
+    );
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      runTask: fakeTask([]),
+      pollMs: 20,
+      timeoutMs: 10_000,
+    });
+    expect(outcome.status).toBe("done");
+  });
+
+  test("refuses to send while another request is pending (review finding 1)", async () => {
+    await mkdir(path.join(bridgeDir, "requests"), { recursive: true });
+    const left = path.join(bridgeDir, "requests", "left-behind.json");
+    await writeFile(left, "{}");
+    const calls: string[] = [];
+    const outcome = await trigger({
+      bridgeDir,
+      action: "probe",
+      runTask: fakeTask(calls),
+    });
+    expect(outcome.status).toBe("pending-requests");
+    expect(outcome.message).toMatch(/left-behind/);
+    expect(calls).toEqual([]);
+    expect(pendingFiles()).toEqual(["left-behind.json"]);
+  });
+
+  test("the request carries a createdAt", async () => {
+    let seen: Record<string, unknown> | undefined;
+    await trigger({
+      bridgeDir,
+      action: "status",
+      id: "c1",
+      runTask: () => {
+        seen = JSON.parse(
+          readFileSync(path.join(bridgeDir, "requests", "c1.json"), "utf8"),
+        );
+        return { ok: false, output: "stop here" };
+      },
+    });
+    expect(Date.now() - Date.parse(String(seen?.createdAt))).toBeLessThan(
+      10_000,
+    );
   });
 });
 

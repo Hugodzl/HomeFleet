@@ -8,24 +8,36 @@
  *
  * Writes `<bridge>/requests/<id>.json`, runs `schtasks /Run /TN <task>`,
  * waits for `<bridge>/out/<id>/result.json` and prints it with the captured
- * stdout/stderr. A request that never got picked up is deleted on failure
- * or timeout, so it can't run later by surprise at the next trigger.
+ * stdout/stderr.
  *
- * Exit code: 0 when the action ran and exited 0; 1 when it failed or was
- * refused; 3 when the bridge itself timed out; 4 when the runner timed out
+ * It sends nothing while `runner.lock` is held (busy) or another request is
+ * pending. A request the task doesn't pick up within the pickup timeout
+ * (60 s) is cancelled with one rename into `requests/cancelled/`; if the
+ * runner's claim won that race, the helper keeps waiting for its result.
+ *
+ * Exit code: 0 when the action ran and exited 0; 1 when it failed, was
+ * refused, was busy, or was cancelled; 3 when a taken request didn't finish
+ * in time; 4 when the runner timed out
  * the homefleet CLI of a rollout (outcome unknown: check rolloutStatus with
  * `collect`); 2 on a usage error.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACTION_NAMES, validateRequest } from "./runner.mjs";
+import {
+  ACTION_NAMES,
+  REQUEST_MAX_AGE_MS,
+  readLockState,
+  validateRequest,
+} from "./runner.mjs";
 
 export const DEFAULT_BRIDGE_DIR = "D:\\HomeFleetRig";
 export const DEFAULT_TASK_NAME = "HomeFleet Rig Bridge";
+
+/** How long the task gets to claim a request before it is cancelled. */
+export const DEFAULT_PICKUP_TIMEOUT_MS = 60_000;
 
 /** Waits a little longer than the runner's own per-action timeout. */
 const DEFAULT_TIMEOUT_MS = {
@@ -69,7 +81,7 @@ async function readIfExists(file) {
 /**
  * Sends one request and waits for its result. `runTask` and `pollMs` are
  * test seams.
- * @returns {Promise<{status: "done" | "refused-locally" | "trigger-failed" | "timeout", id: string | null, message?: string, result?: object, stdout?: string | null, stderr?: string | null}>}
+ * @returns {Promise<import("./trigger.d.mts").TriggerOutcome>}
  */
 export async function trigger({
   bridgeDir = DEFAULT_BRIDGE_DIR,
@@ -77,6 +89,7 @@ export async function trigger({
   action,
   args = [],
   timeoutMs,
+  pickupTimeoutMs = DEFAULT_PICKUP_TIMEOUT_MS,
   runTask = runScheduledTask,
   pollMs = 500,
   id = newRequestId(),
@@ -86,31 +99,71 @@ export async function trigger({
   if (!checked.ok) {
     return { status: "refused-locally", id: null, message: checked.error };
   }
+
+  // Task Scheduler drops a schtasks /Run while a run is in progress
+  // (IgnoreNew) and still exits 0, so a busy runner must be caught here.
+  const lockPath = path.join(bridgeDir, "runner.lock");
+  const lock = await readLockState(lockPath);
+  if (lock.state === "held") {
+    return {
+      status: "busy",
+      id: null,
+      message: `another run holds the bridge lock (${JSON.stringify(lock.holder)}); nothing was sent. Retry when it is done`,
+    };
+  }
+
   const requestsDir = path.join(bridgeDir, "requests");
+  await mkdir(requestsDir, { recursive: true });
+  const pending = (await readdir(requestsDir, { withFileTypes: true }))
+    .filter((e) => e.isFile() && e.name.endsWith(".json"))
+    .map((e) => e.name);
+  if (pending.length > 0) {
+    return {
+      status: "pending-requests",
+      id: null,
+      message: `nothing was sent: ${pending.join(", ")} still waiting in ${requestsDir}. The next run refuses them if they are over ${REQUEST_MAX_AGE_MS / 60_000} minutes old; to drop them now, move them into ${path.join(requestsDir, "cancelled")}`,
+    };
+  }
+
   const requestFile = path.join(requestsDir, `${id}.json`);
   const outDir = path.join(bridgeDir, "out", id);
-  await mkdir(requestsDir, { recursive: true });
   // Written then renamed: the runner only picks `*.json`, never the `.tmp`.
   await writeFile(`${requestFile}.tmp`, `${JSON.stringify(request)}\n`);
   await rename(`${requestFile}.tmp`, requestFile);
 
-  const dropIfUnclaimed = async () => {
-    if (!existsSync(outDir)) await rm(requestFile, { force: true });
+  // Cancelling is one rename out of requests\. The runner claims with a
+  // rename of the same file, so exactly one of the two wins: ENOENT here
+  // means the runner has it, and its result will come.
+  const cancel = async () => {
+    const cancelledDir = path.join(requestsDir, "cancelled");
+    await mkdir(cancelledDir, { recursive: true });
+    try {
+      await rename(requestFile, path.join(cancelledDir, `${id}.json`));
+      return "cancelled";
+    } catch (error) {
+      if (error?.code === "ENOENT") return "claimed";
+      throw error;
+    }
   };
 
+  let claimed = false;
   const started = runTask(taskName);
   if (!started.ok) {
-    await dropIfUnclaimed();
-    return {
-      status: "trigger-failed",
-      id,
-      message: `schtasks /Run /TN "${taskName}" failed: ${started.output}`,
-    };
+    if ((await cancel()) === "cancelled") {
+      return {
+        status: "trigger-failed",
+        id,
+        message: `schtasks /Run /TN "${taskName}" failed: ${started.output}. The request was cancelled`,
+      };
+    }
+    claimed = true; // Started after all (a run already in flight took it).
   }
 
-  const deadline = Date.now() + (timeoutMs ?? DEFAULT_TIMEOUT_MS[action]);
+  const startedAt = Date.now();
+  const deadline = startedAt + (timeoutMs ?? DEFAULT_TIMEOUT_MS[action]);
+  const pickupDeadline = startedAt + pickupTimeoutMs;
   const resultFile = path.join(outDir, "result.json");
-  while (Date.now() < deadline) {
+  for (;;) {
     const text = await readIfExists(resultFile);
     if (text !== null) {
       return {
@@ -121,18 +174,40 @@ export async function trigger({
         stderr: await readIfExists(path.join(outDir, "stderr.txt")),
       };
     }
+    const nowMs = Date.now();
+    if (!claimed && (nowMs >= pickupDeadline || nowMs >= deadline)) {
+      if ((await cancel()) === "cancelled") {
+        return {
+          status: "cancelled",
+          id,
+          message: `the bridge never picked up request ${id} within ${Math.round((nowMs - startedAt) / 1000)} s, so it was cancelled (moved to requests\\cancelled). ${await logTail(bridgeDir)}`,
+        };
+      }
+      claimed = true;
+      continue; // Its result may already be there.
+    }
+    if (nowMs >= deadline) {
+      return {
+        status: "timeout",
+        id,
+        message: `the bridge took request ${id} but has not finished it; check ${outDir} later. ${await logTail(bridgeDir)}`,
+      };
+    }
     await sleep(pollMs);
   }
-  const claimed = existsSync(outDir);
-  await dropIfUnclaimed();
+}
+
+/** The last runs.log lines, and the runner's own error log if any. */
+async function logTail(bridgeDir) {
   const runsLog = (await readIfExists(path.join(bridgeDir, "runs.log"))) ?? "";
-  return {
-    status: "timeout",
-    id,
-    message: claimed
-      ? `the bridge took request ${id} but has not finished it; check ${outDir} later`
-      : `the bridge never took request ${id} (deleted it). Last runs.log lines:\n${runsLog.trim().split("\n").slice(-5).join("\n")}`,
-  };
+  const errors = await readIfExists(
+    path.join(bridgeDir, "bin", "runner-errors.log"),
+  );
+  let text = `Last runs.log lines:\n${runsLog.trim().split("\n").slice(-5).join("\n")}`;
+  if (errors) {
+    text += `\nbin\\runner-errors.log:\n${errors.trim().split("\n").slice(-5).join("\n")}`;
+  }
+  return text;
 }
 
 const USAGE = `usage: node scripts/rig-bridge/trigger.mjs <action> [arg] [--bridge-dir <dir>] [--task-name <name>] [--timeout-s <seconds>]

@@ -74,3 +74,8 @@ export function runOnce(options: {
 export function parseArgs(
   argv: string[],
 ): Record<string, string | boolean> | null;
+
+export function readLockState(
+  lockPath: string,
+  now?: () => number,
+): Promise<{ state: "free" | "held" | "stale"; holder: unknown }>;

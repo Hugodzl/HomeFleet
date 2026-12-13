@@ -460,6 +460,36 @@ function pidAlive(pid) {
 }
 
 /**
+ * The state of `<bridge>/runner.lock`, as the runner judges it (the trigger
+ * uses the same rule to fail fast as busy).
+ * @returns {Promise<{state: "free" | "held" | "stale", holder: unknown}>}
+ */
+export async function readLockState(lockPath, now = Date.now) {
+  let text;
+  try {
+    text = await readFile(lockPath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { state: "free", holder: null };
+    throw error;
+  }
+  try {
+    const holder = JSON.parse(text);
+    const age = now() - Date.parse(holder.at);
+    const stale =
+      !Number.isFinite(age) || age > LOCK_STALE_MS || !pidAlive(holder.pid);
+    return { state: stale ? "stale" : "held", holder };
+  } catch {
+    // Unreadable (say, half written): judged by its mtime.
+    try {
+      const stale = now() - (await stat(lockPath)).mtimeMs > LOCK_STALE_MS;
+      return { state: stale ? "stale" : "held", holder: null };
+    } catch {
+      return { state: "free", holder: null };
+    }
+  }
+}
+
+/**
  * Takes `<bridge>/runner.lock`. A lock is stale when its pid is gone or it
  * is older than LOCK_STALE_MS (an unreadable lock is judged by its mtime).
  * @returns {Promise<"taken" | "busy">}
@@ -476,22 +506,9 @@ async function takeLock(lockPath, log, now) {
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
     }
-    let stale;
-    let holder;
-    try {
-      holder = JSON.parse(await readFile(lockPath, "utf8"));
-      const age = now() - Date.parse(holder.at);
-      stale =
-        !Number.isFinite(age) || age > LOCK_STALE_MS || !pidAlive(holder.pid);
-    } catch {
-      try {
-        stale = now() - (await stat(lockPath)).mtimeMs > LOCK_STALE_MS;
-      } catch {
-        stale = true; // vanished: retry
-      }
-    }
-    if (!stale) return "busy";
-    await log({ event: "stale-lock", holder: holder ?? null });
+    const { state, holder } = await readLockState(lockPath, now);
+    if (state === "held") return "busy";
+    if (state === "stale") await log({ event: "stale-lock", holder });
     await rm(lockPath, { force: true });
   }
   return "busy";
