@@ -801,6 +801,69 @@ describe("probe", () => {
     expect(output.virtualizedCopies).toEqual([
       path.join(redirected, "probe-p3.txt"),
     ]);
+    // In a package the marker proves nothing to Explorer: both copies go.
+    expect(output.markerKept).toBe(false);
+    expect(existsSync(path.join(redirected, "probe-p3.txt"))).toBe(false);
+    expect(existsSync(String(output.markerPath))).toBe(false);
+  });
+
+  async function probeWith(
+    id: string,
+    localAppData: string,
+  ): Promise<Record<string, unknown>> {
+    await writeRequest(id, { id, action: "probe", args: [] });
+    await runOnce(
+      baseOptions({
+        env: { ...process.env, LOCALAPPDATA: localAppData },
+        packageQuery: async () => ({ code: 15700, packageFullName: null }),
+      }),
+    );
+    return readResult(id);
+  }
+
+  test("an unreadable Packages dir fails the probe instead of passing it (review finding 5)", async () => {
+    const localAppData = path.join(root, "lad");
+    await mkdir(localAppData);
+    // Packages exists but can't be listed (here: it is a file, ENOTDIR).
+    await writeFile(path.join(localAppData, "Packages"), "");
+    const result = await probeWith("p4", localAppData);
+    expect(result.exitCode).toBe(1);
+    expect(String(result.error)).toMatch(/cannot tell whether/);
+    const output = result.output as Record<string, unknown>;
+    expect(output.inPackage).toBeNull();
+    expect(output.appDataVirtualized).toBeNull();
+  });
+
+  test("a missing Packages dir means not redirected", async () => {
+    const localAppData = path.join(root, "lad");
+    await mkdir(localAppData);
+    const result = await probeWith("p5", localAppData);
+    expect(result).toMatchObject({ exitCode: 0, error: null });
+    expect((result.output as Record<string, unknown>).inPackage).toBe(false);
+  });
+
+  test("a plain file inside Packages is not a package and is skipped", async () => {
+    const localAppData = path.join(root, "lad");
+    await mkdir(path.join(localAppData, "Packages"), { recursive: true });
+    await writeFile(path.join(localAppData, "Packages", "stray.txt"), "");
+    const result = await probeWith("p6", localAppData);
+    expect(result).toMatchObject({ exitCode: 0, error: null });
+    expect((result.output as Record<string, unknown>).inPackage).toBe(false);
+  });
+
+  test("outside a package the probe keeps its own marker and removes older ones (review finding 9)", async () => {
+    const localAppData = path.join(root, "lad");
+    const markerDir = path.join(localAppData, "homefleet-probe");
+    await mkdir(markerDir, { recursive: true });
+    await writeFile(path.join(markerDir, "probe-older.txt"), "");
+    await writeFile(path.join(markerDir, "keep-me.txt"), "");
+    const result = await probeWith("p7", localAppData);
+    const output = result.output as Record<string, unknown>;
+    expect(output.markerKept).toBe(true);
+    expect((await readdir(markerDir)).sort()).toEqual([
+      "keep-me.txt",
+      "probe-p7.txt",
+    ]);
   });
 
   test.runIf(process.platform === "win32")(

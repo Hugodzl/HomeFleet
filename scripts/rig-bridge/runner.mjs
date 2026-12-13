@@ -326,7 +326,76 @@ export async function queryPackage() {
   };
 }
 
-/** The `probe` report: package identity plus a marker in %LOCALAPPDATA%. */
+/** Errors that mean "this path isn't there", as opposed to "can't look". */
+const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
+
+/**
+ * Lists the redirected copies of `markerName` under `Packages\*`, or throws
+ * when it can't tell: only a missing Packages dir (ENOENT) means "none". Any
+ * other error fails the probe rather than passing it (review finding 5).
+ */
+async function findVirtualizedCopies(localAppData, markerName) {
+  const packages = path.join(localAppData, "Packages");
+  let entries;
+  try {
+    entries = await readdir(packages);
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw new Error(
+      `cannot tell whether AppData is redirected: listing ${packages} failed (${error?.code ?? error?.message})`,
+    );
+  }
+  const copies = [];
+  for (const pkg of entries) {
+    const copy = path.join(
+      packages,
+      pkg,
+      "LocalCache",
+      "Local",
+      "homefleet-probe",
+      markerName,
+    );
+    try {
+      await stat(copy);
+      copies.push(copy);
+    } catch (error) {
+      if (ABSENT.has(error?.code)) continue;
+      throw new Error(
+        `cannot tell whether AppData is redirected: checking ${copy} failed (${error?.code ?? error?.message})`,
+      );
+    }
+  }
+  return copies;
+}
+
+/**
+ * Removes earlier probes' markers (`probe-*.txt`) from markerDir, and this
+ * probe's own marker and redirected copies unless `keep`. Best effort, like
+ * the daemon's isPackagedApp cleanup (review finding 9).
+ */
+async function cleanUpMarkers(markerDir, markerName, copies, keep) {
+  try {
+    for (const name of await readdir(markerDir)) {
+      if (/^probe-.*\.txt$/.test(name) && name !== markerName) {
+        await rm(path.join(markerDir, name), { force: true });
+      }
+    }
+  } catch {
+    // Nothing to clean.
+  }
+  if (!keep) {
+    for (const file of [path.join(markerDir, markerName), ...copies]) {
+      await rm(file, { force: true }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * The `probe` report: package identity plus a marker in %LOCALAPPDATA%.
+ * Outside a package the marker is kept (only the latest one) so Hugo can
+ * see it in Explorer; inside one, or when the verdict is unknown, it is
+ * removed.
+ */
 async function probe(id, env, packageQuery) {
   const answer = await packageQuery();
   const localAppData = env.LOCALAPPDATA;
@@ -335,46 +404,44 @@ async function probe(id, env, packageQuery) {
   }
   const markerDir = path.join(localAppData, "homefleet-probe");
   await mkdir(markerDir, { recursive: true });
-  const markerPath = path.join(markerDir, `probe-${id}.txt`);
+  const markerName = `probe-${id}.txt`;
+  const markerPath = path.join(markerDir, markerName);
   const at = new Date().toISOString();
   await writeFile(
     markerPath,
     `HomeFleet rig bridge probe ${id} at ${at} (pid ${process.pid})\n`,
   );
-  // Inside a package the write lands in Packages\<pkg>\LocalCache\Local.
-  const virtualizedCopies = [];
-  try {
-    const packages = path.join(localAppData, "Packages");
-    for (const pkg of await readdir(packages)) {
-      const copy = path.join(
-        packages,
-        pkg,
-        "LocalCache",
-        "Local",
-        "homefleet-probe",
-        `probe-${id}.txt`,
-      );
-      if (existsSync(copy)) virtualizedCopies.push(copy);
-    }
-  } catch {
-    // No Packages dir: nothing virtualized to find.
-  }
   const packageIdentity = answer.code !== APPMODEL_ERROR_NO_PACKAGE;
-  const appDataVirtualized = virtualizedCopies.length > 0;
-  return {
-    // Either signal means "in package". The identity check alone is not
-    // enough: a Claude desktop shell has NO package identity (15700) yet its
-    // %LOCALAPPDATA% writes are still redirected (verified 2026-12-12).
-    inPackage: packageIdentity || appDataVirtualized,
+  const report = {
+    inPackage: null,
     packageIdentity,
-    appDataVirtualized,
+    appDataVirtualized: null,
     getCurrentPackageFullNameCode: answer.code,
     packageFullName: answer.packageFullName,
     markerPath,
-    virtualizedCopies,
+    markerKept: false,
+    virtualizedCopies: [],
     pid: process.pid,
     at,
   };
+  // Inside a package the write lands in Packages\<pkg>\LocalCache\Local.
+  let copies;
+  try {
+    copies = await findVirtualizedCopies(localAppData, markerName);
+  } catch (error) {
+    await cleanUpMarkers(markerDir, markerName, [], false);
+    error.output = report;
+    throw error;
+  }
+  report.virtualizedCopies = copies;
+  report.appDataVirtualized = copies.length > 0;
+  // Either signal means "in package". The identity check alone is not
+  // enough: a Claude desktop shell has NO package identity (15700) yet its
+  // %LOCALAPPDATA% writes are still redirected (verified 2026-12-12).
+  report.inPackage = packageIdentity || report.appDataVirtualized;
+  report.markerKept = !report.inPackage;
+  await cleanUpMarkers(markerDir, markerName, copies, report.markerKept);
+  return report;
 }
 
 /** Runs exe with argv (no shell), capturing output in memory. */
