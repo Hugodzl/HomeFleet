@@ -31,6 +31,7 @@ import {
   runOnce,
   validateRequest,
 } from "./runner.mjs";
+import { holdFile } from "./test-helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const runnerSource = path.join(here, "runner.mjs");
@@ -484,6 +485,42 @@ describe("request expiry (review finding 1)", () => {
     expect(await readResult("e4")).toMatchObject({ exitCode: 0, error: null });
   });
 });
+
+describe.runIf(process.platform === "win32")(
+  "a request that can't be claimed (re-review finding A)",
+  () => {
+    test("ends the run after one claim failure instead of looping", async () => {
+      await writeRequest("held1", { id: "held1", action: "status", args: [] });
+      await writeRequest("next1", { id: "next1", action: "status", args: [] });
+      await ageRequest("held1", 30_000); // the older one: picked first
+      const release = await holdFile(
+        path.join(bridgeDir, "requests", "held1.json"),
+      );
+      let outcome: Awaited<ReturnType<typeof runOnce>>;
+      const started = Date.now();
+      try {
+        outcome = await runOnce(baseOptions());
+      } finally {
+        await release();
+      }
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(outcome.processed).toBeNull();
+      const failures = (await readRunsLog()).filter(
+        (e) => e.event === "claim-failed",
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({ id: "held1", stopped: true });
+      // Nothing else ran in that run, the lock is released, and the held
+      // request is still pending for a later run.
+      expect(existsSync(path.join(bridgeDir, "out", "next1"))).toBe(false);
+      expect(existsSync(path.join(bridgeDir, "out", "held1"))).toBe(false);
+      expect(existsSync(path.join(bridgeDir, "runner.lock"))).toBe(false);
+      expect(existsSync(path.join(bridgeDir, "requests", "held1.json"))).toBe(
+        true,
+      );
+    });
+  },
+);
 
 describe("lock", () => {
   const lockPath = () => path.join(bridgeDir, "runner.lock");

@@ -666,7 +666,7 @@ export async function runOnce(options) {
       const id = await pickRequest(requestsDir, outRoot, log);
       if (id === null) break;
       handled += 1;
-      const ran = await handleRequest({
+      const handledAs = await handleRequest({
         id,
         requestsDir,
         outRoot,
@@ -681,11 +681,15 @@ export async function runOnce(options) {
               : null,
         run: { homefleetJs, env, timeoutsMs, packageQuery },
       });
-      if (ran) {
+      if (handledAs === "ran") {
         return hashError !== null
           ? { processed: null, refused: hashError }
           : { processed: id };
       }
+      // A claim that failed for any reason but "the trigger cancelled it"
+      // would fail again on the same id at once: end the run rather than
+      // spin on it (re-review finding A).
+      if (handledAs === "stop") break;
     }
     if (handled === 0) await log({ event: "idle" });
     return hashError !== null
@@ -697,8 +701,11 @@ export async function runOnce(options) {
 }
 
 /**
- * Claims one request and writes its result. Returns true when an action
- * ran, false when the request was refused (or claimed by someone else).
+ * Claims one request and writes its result.
+ * @returns {Promise<"ran" | "refused" | "stop">} "ran" when an action ran;
+ *   "refused" when the request got a refusal result or was cancelled under
+ *   us (ENOENT), so the next one may go; "stop" when the claim failed in a
+ *   way that would repeat, so the run must end.
  */
 async function handleRequest({
   id,
@@ -720,16 +727,27 @@ async function handleRequest({
   try {
     await mkdir(outDir);
   } catch (error) {
-    await log({ event: "claim-failed", id, error: String(error?.message) });
-    return false;
+    await log({
+      event: "claim-failed",
+      id,
+      error: String(error?.message),
+      stopped: true,
+    });
+    return "stop";
   }
   try {
     mtimeMs = (await stat(pending)).mtimeMs;
     await rename(pending, path.join(outDir, "request.json"));
   } catch (error) {
     await rm(outDir, { recursive: true, force: true });
-    await log({ event: "claim-failed", id, error: String(error?.message) });
-    return false;
+    const cancelled = error?.code === "ENOENT";
+    await log({
+      event: "claim-failed",
+      id,
+      error: String(error?.message),
+      stopped: !cancelled,
+    });
+    return cancelled ? "refused" : "stop";
   }
 
   const result = {
@@ -747,7 +765,7 @@ async function handleRequest({
     stderr: null,
     output: null,
   };
-  const finish = async (ran) => {
+  const finish = async (handledAs) => {
     result.endedAt = new Date(now()).toISOString();
     await writeJsonAtomic(path.join(outDir, "result.json"), result);
     await log({
@@ -757,7 +775,7 @@ async function handleRequest({
       exitCode: result.exitCode,
       error: result.error,
     });
-    return ran;
+    return handledAs;
   };
 
   const requestFile = path.join(outDir, "request.json");
@@ -769,7 +787,7 @@ async function handleRequest({
     body = JSON.parse(await readFile(requestFile, "utf8"));
   } catch (error) {
     result.error = `invalid request JSON: ${error?.message}`;
-    return finish(false);
+    return finish("refused");
   }
   if (body && typeof body === "object") {
     if (typeof body.action === "string") result.action = body.action;
@@ -777,19 +795,19 @@ async function handleRequest({
   }
   if (refusal !== null) {
     result.error = refusal;
-    return finish(false);
+    return finish("refused");
   }
   const checked = validateRequest(id, body);
   if (!checked.ok) {
     result.error = checked.error;
-    return finish(false);
+    return finish("refused");
   }
   const { action, args, createdAt } = checked.request;
   const bornMs = Math.min(Date.parse(createdAt), mtimeMs);
   const ageMs = now() - bornMs;
   if (ageMs > REQUEST_MAX_AGE_MS) {
     result.error = `refused: expired (${Math.round(ageMs / 1000)} s old, the limit is ${REQUEST_MAX_AGE_MS / 1000} s); nothing was run`;
-    return finish(false);
+    return finish("refused");
   }
 
   const spec = ACTIONS.get(action);
@@ -812,7 +830,7 @@ async function handleRequest({
     } else if (proc.spawnError) {
       result.error = `could not start homefleet: ${proc.spawnError.message}`;
     }
-    return finish(true);
+    return finish("ran");
   }
 
   try {
@@ -831,7 +849,7 @@ async function handleRequest({
     `${JSON.stringify(result.output, null, 2)}\n`,
   );
   result.stdout = "stdout.txt";
-  return finish(true);
+  return finish("ran");
 }
 
 const USAGE = `usage:
