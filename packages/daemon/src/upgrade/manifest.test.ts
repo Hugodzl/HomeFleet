@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -94,10 +94,10 @@ describe("verifyRelease", () => {
 
   test("rejects a tampered tarball (same size)", async () => {
     const keys = makeTestKeys();
-    const release = await writeSignedRelease(await tempDir(), "0.5.1", keys, {
-      content: "aaaa",
-    });
-    await writeFile(release.tarballPath, "bbbb");
+    const release = await writeSignedRelease(await tempDir(), "0.5.1", keys);
+    const bytes = await readFile(release.tarballPath);
+    bytes[bytes.length - 1] = (bytes.at(-1) ?? 0) ^ 0xff;
+    await writeFile(release.tarballPath, bytes);
     const result = await verifyRelease({
       ...release,
       expectedVersion: "0.5.1",

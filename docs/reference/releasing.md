@@ -31,11 +31,16 @@ candidates **promotes** the last one, and any other final tag is a plain
 
 Any PR that changes shipped behaviour (code under `packages/`) ships in a
 release. Docs-only PRs (devlogs, specs, plans, this file) don't. A Claude
-session runs this flow every time, without being asked:
+session runs this flow every time, without being asked. The short,
+rule-shaped version for agents is in [`AGENTS.md`](../../AGENTS.md#2-release-flow).
 
 1. **Pick the version** when the PR is ready to merge:
    - **Patch** (`0.6.4` → `0.6.5`): fixes and small visible changes, with no
-     new command, route or protocol change.
+     new command, route or protocol change. An optional, additive status
+     field that older peers ignore (the protocol schemas are non-strict) and
+     that the RFC's versioning changelog lists doesn't count as a protocol
+     change: no HFP version bump, still a patch (`LastUpgrade.code` in
+     v0.8.1).
    - **Minor** (`0.6.x` → `0.7.0`): a new command, control or HFP route,
      config section, or protocol version.
    - **Major** (`1.0.0`): only when Hugo calls it.
@@ -70,7 +75,10 @@ session runs this flow every time, without being asked:
    checks; fixes land as PRs and get `rc.N+1`; once a candidate passes, tag
    `vX.Y.Z` on its commit to promote it. For a final: **Upgrade all** or
    `homefleet fleet upgrade`. Claude never upgrades or restarts the real rig
-   daemons from its own shell.
+   daemons from its own shell. Where Hugo has registered the
+   [rig bridge](rig-bridge.md), Claude can run the candidate push through
+   it (`fleet-upgrade-candidate`) once Hugo gives an explicit go in chat for
+   that run, then check the result with `status` and `collect`.
 
 Risky PRs go through [Reviewing a risky change](#reviewing-a-risky-change)
 before step 1. A release-prep commit added after a clean review doesn't need
@@ -148,8 +156,11 @@ Before merging a change that touches the control token or auth, kills or
 restarts the daemon, adds a control or HFP route, or runs concurrent work,
 get an independent review in a session that didn't write it. Then re-review
 the fix diff. Green CI only proves the tests that exist; PR 22 passed CI and
-still had two must-fix bugs. The reviewer's brief should include this
-checklist. Every item comes from a bug a review actually found:
+still had two must-fix bugs. Who reviews, what the brief and verdict contain,
+and when the merge can be offered are in
+[`AGENTS.md`](../../AGENTS.md#1-independent-review-before-a-risky-merge). The
+reviewer's brief should include this checklist. Every item comes from a bug a
+review actually found:
 
 - **Enforced in the daemon, not only the CLI or the page.** If the daemon
   must refuse something (busy jobs, a rollout in progress), the route refuses
@@ -177,7 +188,8 @@ checklist. Every item comes from a bug a review actually found:
   only things that exist. Deferred findings go into the backlog.
 
 Reviews and tests never start, stop or restart the real rig daemon. Use temp
-data dirs. What needs hardware goes into the PR as steps for Hugo.
+data dirs. What needs hardware goes into the PR as steps for Hugo, or, for
+the actions it allows, through the [rig bridge](rig-bridge.md).
 
 ## Cutting a release
 

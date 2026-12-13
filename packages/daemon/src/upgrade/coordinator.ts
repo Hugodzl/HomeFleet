@@ -11,8 +11,9 @@
  * method; they add peers, not a second code path.
  *
  * Only one run may be in flight per process: the download alone can take
- * tens of seconds, and two runs would race on upgrades/<v>/ (prepareRelease
- * clears it per attempt) before either reaches the lock file. So every run —
+ * tens of seconds, and two runs would each cache a target and a rollback
+ * copy (`upgrades/releases/<sha256>/`, see ./prepare.ts) and race to write
+ * the updater's state before either reaches the lock file. So every run —
  * local or pushed — claims `pending` synchronously before its first await,
  * and on success hands over to `inProgress` before letting go of it.
  */
@@ -21,6 +22,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { UpgradeRequest as HfpUpgradeRequest } from "@homefleet/protocol";
 import type { HfpClient, HfpTarget } from "../transport/client.js";
+import { checkReleaseNodeEngines } from "./engines.js";
 import { UpgradeError } from "./errors.js";
 import {
   acquireLock,
@@ -86,6 +88,8 @@ export interface UpgradeRuntime {
   execPath: string;
   argv: readonly string[];
   platform: NodeJS.Platform;
+  /** The running Node (`process.versions.node`); checked against `engines.node`. */
+  nodeVersion?: string;
 }
 
 export interface UpgradeCoordinatorOptions {
@@ -248,6 +252,15 @@ export class UpgradeCoordinator {
     });
     if (refusal !== undefined) {
       throw refusal;
+    }
+    // Only now: the tarball has passed verifyRelease, so its package.json is
+    // the release's own word on the Node it needs. npm i -g would only warn.
+    const engines = await checkReleaseNodeEngines(
+      prepared,
+      runtime.nodeVersion ?? process.versions.node,
+    );
+    if (engines !== undefined) {
+      throw engines;
     }
     const rollback = await this.prepareRollback(dir, from, to, rollbackSource);
 
@@ -468,6 +481,9 @@ export class UpgradeCoordinator {
           to: version,
           outcome: "failed",
           reason: error instanceof Error ? error.message : String(error),
+          // Lets the requester's rollout tell a refusal of this node
+          // (node-engines) from a release that failed.
+          ...(error instanceof UpgradeError ? { code: error.code } : {}),
           at: Date.now(),
         }).catch(() => undefined);
       })
@@ -486,6 +502,7 @@ export class UpgradeCoordinator {
         execPath: process.execPath,
         argv: process.argv,
         platform: process.platform,
+        nodeVersion: process.versions.node,
       }
     );
   }

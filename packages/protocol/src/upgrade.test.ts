@@ -45,6 +45,23 @@ test("LastUpgradeSchema takes ISO timestamps, not epoch ms", () => {
   ).toBe(false);
 });
 
+test("LastUpgradeSchema keeps an optional code, and takes any string so a future code never breaks a hello", () => {
+  const failed = {
+    version: "0.8.1",
+    outcome: "failed" as const,
+    reason: "needs Node ^20.19.0",
+    at: "2026-11-30T12:00:00.000Z",
+  };
+  expect(LastUpgradeSchema.parse({ ...failed, code: "node-engines" })).toEqual({
+    ...failed,
+    code: "node-engines",
+  });
+  expect(
+    LastUpgradeSchema.parse({ ...failed, code: "some-future-code" }).code,
+  ).toBe("some-future-code");
+  expect(LastUpgradeSchema.parse(failed)).toEqual(failed);
+});
+
 test("NodeInfoSchema still parses a 0.3 peer with neither new field", () => {
   const parsed = NodeInfoSchema.parse(validNodeInfo);
   expect(parsed.upgrade).toBeUndefined();

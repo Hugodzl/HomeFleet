@@ -6,7 +6,7 @@
 
 HomeFleet turns the computers in your home into a fleet your AI coding agent can use. Install a small daemon on each machine, pair them once, and any MCP-capable agent (Claude Code, LM Studio, goose, Cline, ...) gains tools to see every machine in the house and delegate work to them — the delegated work runs entirely on **local models**, entirely on **your LAN**; the agent in front can be cloud or local, but the jobs never leave the house.
 
-> **Status: v0.8.0 — pre-alpha.** Windows-first; installed from a GitHub
+> **Status: v0.8.1 — pre-alpha.** Windows-first; installed from a GitHub
 > Release, not from the npm registry yet. The [Quickstart](#quickstart) runs on a
 > single machine; pairing two real machines is the
 > [two-machine demo](#two-machine-demo). What changed in each version is on the
@@ -27,7 +27,8 @@ HomeFleet turns the computers in your home into a fleet your AI coding agent can
   paired nodes, and jobs in both directions, served by the local daemon on
   127.0.0.1.
 - **Upgrades itself from signed releases.** `homefleet upgrade` checks a
-  release against a pinned Ed25519 key, installs it, restarts the daemon and
+  release against a pinned Ed25519 key, refuses it if this machine's Node is
+  outside the release's `engines.node`, installs it, restarts the daemon and
   rolls back if the new version fails to start. `homefleet fleet upgrade`, or
   **Upgrade all** in the dashboard, rolls a release across the fleet.
   `--candidate <tag>` installs a release candidate first, to prove a build
@@ -101,7 +102,7 @@ Workers can write code, not just read it. Configure `executors.write` on a worke
 
 ## Install
 
-You need **Node 20.19+ or 22.12+** and git. Install the [latest release](https://github.com/Hugodzl/HomeFleet/releases/latest) (currently v0.8.0) globally:
+You need **Node 20.19+ or 22.12+** and git. Install the [latest release](https://github.com/Hugodzl/HomeFleet/releases/latest) (currently v0.8.1) globally:
 
 ```bash
 npm i -g https://github.com/Hugodzl/HomeFleet/releases/download/v<version>/homefleet-<version>.tgz
@@ -131,7 +132,10 @@ To upgrade the whole fleet from one node, run `homefleet fleet upgrade`
 (optionally `--to <version>`, or `--nodes <name|id>…` to pick peers). The
 daemon rolls the release out sequentially, peers first and this node last,
 and stops at the first rollback, failure or timeout; a peer that refuses or
-is too old is reported and skipped. A peer takes the push only if its config
+is too old is reported and skipped. Every node checks the release's
+`engines.node` against the Node it runs before installing anything, and refuses
+with the required range and its Node version when it is too old (npm itself
+only warns): upgrade Node there, then upgrade again. A peer takes the push only if its config
 has `"upgrade": { "allowRemote": true }` (off by default) and it already runs
 v0.5.2 or later, so older nodes make that hop with a local `homefleet upgrade`.
 
@@ -351,6 +355,10 @@ pnpm pack:release  # build release/homefleet-<version>.tgz locally
 
 Everything is testable on a single machine — integration tests run multiple daemons as local processes with faked capability profiles. Cutting a release: [docs/reference/releasing.md](docs/reference/releasing.md).
 
+Contributing, human or agent: HomeFleet is built mostly by coding agents, and
+the rules they follow (independent review of risky PRs, the release flow, rig
+safety, single-machine testability) are in [AGENTS.md](AGENTS.md).
+
 ## Roadmap
 
 Done:
@@ -367,7 +375,9 @@ Done:
 - **v0.7** `homefleet daemon start|stop|restart|status` ([spec](docs/specs/2026-11-05-daemon-lifecycle-command-design.md)),
   the first step of node lifecycle automation
 - **v0.8** release candidates: `--candidate <tag>`, release hashes, promotion
-  without a rebuild ([spec](docs/specs/2026-11-12-release-candidates-design.md))
+  without a rebuild ([spec](docs/specs/2026-11-12-release-candidates-design.md));
+  v0.8.1 added the Node-version check before an upgrade and release-cache
+  pruning
 
 Still open from the approved order ([backlog structuring doc](docs/specs/2026-07-12-backlog-structuring.md),
 2026-07-12): painless install and fleet expansion (B1, beyond the v0.3

@@ -247,7 +247,7 @@ test("rc.1 → rc.2: A pushes the candidate, B pulls rc.2 from A only, then A fo
   );
   // rc.2 came from A's tarball route, never from B's GitHub.
   expect(p.source.fetched).toEqual([]);
-  expect(await readFile(state.tarballPath, "utf8")).toBe("rc.2");
+  expect((await hashFile(state.tarballPath)).sha256).toBe(b.sha2);
 
   // Back on 0.8.0 but still rc.1: not done yet.
   await h.waitUntil(

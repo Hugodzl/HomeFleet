@@ -285,7 +285,9 @@ test("the tarball route refuses unverified or non-semver versions and serves ver
   expect(await status("..%2F..%2Fx")).toBe(404);
   expect(await status(`../${VERSION}`)).toBe(404);
   expect(await status(VERSION)).toBe(200);
-  expect(await readFile(dest, "utf8")).toBe(`fake tarball ${VERSION}`);
+  expect(await readFile(dest)).toEqual(
+    await readFile((await cachedRelease(a)).tarballPath),
+  );
 
   await writeFile((await cachedRelease(a)).tarballPath, "corrupted");
   expect(await status(VERSION)).toBe(404);
