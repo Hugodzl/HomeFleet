@@ -49,6 +49,27 @@ export const TAG_PATTERN = /^v\d+\.\d+\.\d+-rc\.\d+$/;
  * with a fresh `createdAt` nor a future `createdAt` extends its life.
  */
 export const REQUEST_MAX_AGE_MS = 5 * 60_000;
+/**
+ * A request born more than this far in the future is refused: with both
+ * `createdAt` and mtime ahead, it would otherwise never age (re-review D).
+ */
+export const FUTURE_SKEW_MS = 60_000;
+
+/**
+ * A pending request's age verdict, shared by the runner and the trigger's
+ * sweep. Born at the OLDER of `createdAt` and mtime; an unparseable
+ * `createdAt` (NaN) leaves mtime alone to decide.
+ * @returns {{verdict: "fresh" | "expired" | "future-dated", ageMs: number}}
+ */
+export function requestAge({ createdAtMs, mtimeMs, now }) {
+  const bornMs = Number.isFinite(createdAtMs)
+    ? Math.min(createdAtMs, mtimeMs)
+    : mtimeMs;
+  const ageMs = now - bornMs;
+  if (ageMs > REQUEST_MAX_AGE_MS) return { verdict: "expired", ageMs };
+  if (-ageMs > FUTURE_SKEW_MS) return { verdict: "future-dated", ageMs };
+  return { verdict: "fresh", ageMs };
+}
 /** A lock older than this is stale whatever its pid says. */
 export const LOCK_STALE_MS = 90 * 60_000;
 /** Requests larger than this are refused unread. */
@@ -803,10 +824,17 @@ async function handleRequest({
     return finish("refused");
   }
   const { action, args, createdAt } = checked.request;
-  const bornMs = Math.min(Date.parse(createdAt), mtimeMs);
-  const ageMs = now() - bornMs;
-  if (ageMs > REQUEST_MAX_AGE_MS) {
+  const { verdict, ageMs } = requestAge({
+    createdAtMs: Date.parse(createdAt),
+    mtimeMs,
+    now: now(),
+  });
+  if (verdict === "expired") {
     result.error = `refused: expired (${Math.round(ageMs / 1000)} s old, the limit is ${REQUEST_MAX_AGE_MS / 1000} s); nothing was run`;
+    return finish("refused");
+  }
+  if (verdict === "future-dated") {
+    result.error = `refused: future-dated (born ${Math.round(-ageMs / 1000)} s from now, more than ${FUTURE_SKEW_MS / 1000} s ahead); nothing was run`;
     return finish("refused");
   }
 

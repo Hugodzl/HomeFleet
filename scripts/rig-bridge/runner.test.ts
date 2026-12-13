@@ -24,9 +24,11 @@ import { resolveDataDir as daemonResolveDataDir } from "../../packages/daemon/sr
 import { installRunner } from "./install.mjs";
 import {
   collect,
+  FUTURE_SKEW_MS,
   LOCK_STALE_MS,
   REQUEST_MAX_AGE_MS,
   ROLLOUT_TIMEOUT_NOTE,
+  requestAge,
   resolveDataDir,
   runOnce,
   validateRequest,
@@ -476,6 +478,49 @@ describe("request expiry (review finding 1)", () => {
     await ageRequest("e3", REQUEST_MAX_AGE_MS + 60_000);
     await runOnce(baseOptions());
     expect(String((await readResult("e3")).error)).toMatch(/expired/);
+  });
+
+  test("a request dated in the future by both createdAt and mtime is refused (re-review finding D)", async () => {
+    const ahead = 10 * 60_000;
+    await writeRequest("f1", {
+      id: "f1",
+      action: "status",
+      args: [],
+      createdAt: new Date(Date.now() + ahead).toISOString(),
+    });
+    await ageRequest("f1", -ahead);
+    await runOnce(baseOptions());
+    const result = await readResult("f1");
+    expect(String(result.error)).toMatch(/^refused: future-dated/);
+    expect(existsSync(path.join(bridgeDir, "out", "f1", "stdout.txt"))).toBe(
+      false,
+    );
+  });
+
+  test.each([
+    [{ createdAt: 0, mtime: 0 }, "fresh"],
+    [{ createdAt: -REQUEST_MAX_AGE_MS - 1, mtime: 0 }, "expired"],
+    [{ createdAt: 0, mtime: -REQUEST_MAX_AGE_MS - 1 }, "expired"],
+    [
+      { createdAt: FUTURE_SKEW_MS + 1, mtime: FUTURE_SKEW_MS + 1 },
+      "future-dated",
+    ],
+    [
+      { createdAt: FUTURE_SKEW_MS - 1000, mtime: FUTURE_SKEW_MS - 1000 },
+      "fresh",
+    ],
+    [{ createdAt: 365 * DAY, mtime: 0 }, "fresh"],
+    [{ createdAt: Number.NaN, mtime: 0 }, "fresh"],
+    [{ createdAt: Number.NaN, mtime: -REQUEST_MAX_AGE_MS - 1 }, "expired"],
+  ])("requestAge(%j) → %s", ({ createdAt, mtime }, verdict) => {
+    const now = 1_800_000_000_000;
+    expect(
+      requestAge({
+        createdAtMs: now + createdAt,
+        mtimeMs: now + mtime,
+        now,
+      }).verdict,
+    ).toBe(verdict);
   });
 
   test("a request within the window runs", async () => {

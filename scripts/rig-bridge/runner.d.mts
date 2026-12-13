@@ -2,6 +2,13 @@ export const ID_PATTERN: RegExp;
 export const TAG_PATTERN: RegExp;
 export const LOCK_STALE_MS: number;
 export const REQUEST_MAX_AGE_MS: number;
+export const FUTURE_SKEW_MS: number;
+
+export function requestAge(input: {
+  createdAtMs: number;
+  mtimeMs: number;
+  now: number;
+}): { verdict: "fresh" | "expired" | "future-dated"; ageMs: number };
 export const APPMODEL_ERROR_NO_PACKAGE: number;
 export const ACTION_NAMES: string[];
 export const ROLLOUT_TIMEOUT_NOTE: string;
