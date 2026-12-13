@@ -17,7 +17,8 @@
  *
  * Exit code: 0 when the action ran and exited 0; 1 when it failed, was
  * refused, was busy, or was cancelled; 3 when a taken request didn't finish
- * in time; 4 when the runner timed out
+ * in time; 5 when the request couldn't be cancelled (a held file) and may
+ * still run; 4 when the runner timed out
  * the homefleet CLI of a rollout (outcome unknown: check rolloutStatus with
  * `collect`); 2 on a usage error.
  */
@@ -87,24 +88,37 @@ async function readIfExists(file) {
   }
 }
 
+/** Rename errors that mean "someone holds the file", worth a retry. */
+const HELD = new Set(["EBUSY", "EPERM", "EACCES"]);
+
 /**
  * Moves `requests/<fileName>` into `requests/cancelled/` with one rename.
  * The runner claims with a rename of the same file, so exactly one of the
- * two wins: ENOENT means the runner has it.
- * @returns {Promise<"cancelled" | "claimed">}
+ * two wins: ENOENT means the runner has it. A held file (EBUSY, EPERM,
+ * EACCES) is retried for `retryMs`, then reported as "busy".
+ * @returns {Promise<{outcome: "cancelled" | "claimed" | "busy", code?: string}>}
  */
-export async function cancelRequest(requestsDir, fileName) {
+export async function cancelRequest(
+  requestsDir,
+  fileName,
+  { retryMs = 3_000 } = {},
+) {
   const cancelledDir = path.join(requestsDir, "cancelled");
   await mkdir(cancelledDir, { recursive: true });
-  try {
-    await rename(
-      path.join(requestsDir, fileName),
-      path.join(cancelledDir, fileName),
-    );
-    return "cancelled";
-  } catch (error) {
-    if (error?.code === "ENOENT") return "claimed";
-    throw error;
+  const giveUpAt = Date.now() + retryMs;
+  for (;;) {
+    try {
+      await rename(
+        path.join(requestsDir, fileName),
+        path.join(cancelledDir, fileName),
+      );
+      return { outcome: "cancelled" };
+    } catch (error) {
+      if (error?.code === "ENOENT") return { outcome: "claimed" };
+      if (!HELD.has(error?.code)) throw error;
+      if (Date.now() >= giveUpAt) return { outcome: "busy", code: error.code };
+    }
+    await sleep(100);
   }
 }
 
@@ -113,7 +127,10 @@ export async function cancelRequest(requestsDir, fileName) {
  * age verdict (requestAge, the runner's own rule) of expired or
  * future-dated. Returns what it swept and what is still pending.
  */
-export async function sweepPending(requestsDir, now = Date.now) {
+export async function sweepPending(
+  requestsDir,
+  { now = Date.now, cancelRetryMs = 3_000 } = {},
+) {
   const swept = [];
   const pending = [];
   const names = (await readdir(requestsDir, { withFileTypes: true }))
@@ -147,13 +164,14 @@ export async function sweepPending(requestsDir, now = Date.now) {
       pending.push(name);
       continue;
     }
+    let c;
     try {
-      if ((await cancelRequest(requestsDir, name)) === "cancelled") {
-        swept.push({ file: name, reason });
-      }
+      c = await cancelRequest(requestsDir, name, { retryMs: cancelRetryMs });
     } catch {
-      pending.push(name); // Couldn't move it: it still blocks.
+      c = { outcome: "busy" };
     }
+    if (c.outcome === "cancelled") swept.push({ file: name, reason });
+    if (c.outcome === "busy") pending.push(name); // Still there: it still blocks.
   }
   return { swept, pending };
 }
@@ -170,6 +188,8 @@ export async function trigger({
   args = [],
   timeoutMs,
   pickupTimeoutMs = DEFAULT_PICKUP_TIMEOUT_MS,
+  cancelRetryMs = 3_000,
+  expiryMs = REQUEST_MAX_AGE_MS,
   runTask = runScheduledTask,
   pollMs = 500,
   id = newRequestId(),
@@ -198,7 +218,7 @@ export async function trigger({
   // trigger would block every later one. Leftovers the runner would refuse
   // anyway (expired, future-dated, bad id) are cancelled here; a fresh one
   // still blocks (re-review finding B).
-  const { swept, pending } = await sweepPending(requestsDir);
+  const { swept, pending } = await sweepPending(requestsDir, { cancelRetryMs });
   if (pending.length > 0) {
     return {
       status: "pending-requests",
@@ -215,21 +235,34 @@ export async function trigger({
   await rename(`${requestFile}.tmp`, requestFile);
 
   // Cancelling is one rename out of requests\. The runner claims with a
-  // rename of the same file, so exactly one of the two wins: ENOENT here
-  // means the runner has it, and its result will come.
-  const cancel = () => cancelRequest(requestsDir, `${id}.json`);
+  // rename of the same file, so exactly one of the two wins: "claimed"
+  // means the runner has it, and its result will come. "busy" means the
+  // rename kept failing (something holds the file): the request may still
+  // run until it expires, so the helper keeps watching (re-review C).
+  const cancel = (retryMs) =>
+    cancelRequest(requestsDir, `${id}.json`, { retryMs });
+  const expiresAt = Date.parse(request.createdAt) + expiryMs;
 
-  let claimed = false;
-  const started = runTask(taskName);
+  /** "waiting" → "claimed" or "uncancellable" (or a cancel ends the call). */
+  let state = "waiting";
+  let cancelCode = null;
+  const started = await runTask(taskName);
   if (!started.ok) {
-    if ((await cancel()) === "cancelled") {
+    const c = await cancel(cancelRetryMs);
+    if (c.outcome === "cancelled") {
       return {
         status: "trigger-failed",
         id,
+        swept,
         message: `schtasks /Run /TN "${taskName}" failed: ${started.output}. The request was cancelled`,
       };
     }
-    claimed = true; // Started after all (a run already in flight took it).
+    if (c.outcome === "claimed") {
+      state = "claimed"; // Started after all (a run already in flight took it).
+    } else {
+      state = "uncancellable";
+      cancelCode = c.code;
+    }
   }
 
   const startedAt = Date.now();
@@ -249,21 +282,40 @@ export async function trigger({
       };
     }
     const nowMs = Date.now();
-    if (!claimed && (nowMs >= pickupDeadline || nowMs >= deadline)) {
-      if ((await cancel()) === "cancelled") {
+    if (
+      state === "uncancellable" ||
+      (state === "waiting" && (nowMs >= pickupDeadline || nowMs >= deadline))
+    ) {
+      // First attempt retries for cancelRetryMs; later ones are one try per poll.
+      const c = await cancel(state === "waiting" ? cancelRetryMs : 0);
+      if (c.outcome === "cancelled") {
         return {
           status: "cancelled",
           id,
-          message: `the bridge never picked up request ${id} within ${Math.round((nowMs - startedAt) / 1000)} s, so it was cancelled (moved to requests\\cancelled). ${await logTail(bridgeDir)}`,
+          swept,
+          message: `the bridge never picked up request ${id} within ${Math.round((Date.now() - startedAt) / 1000)} s, so it was cancelled (moved to requests\\cancelled). ${await logTail(bridgeDir)}`,
         };
       }
-      claimed = true;
-      continue; // Its result may already be there.
+      if (c.outcome === "claimed") {
+        state = "claimed";
+        continue; // Its result may already be there.
+      }
+      state = "uncancellable";
+      cancelCode = c.code;
+      if (Date.now() >= expiresAt) {
+        return {
+          status: "cancel-failed",
+          id,
+          swept,
+          message: `could not cancel request ${id} (${cancelCode}: something holds requests\\${id}.json), so it may still run: any run that claimed it before it expired at ${new Date(expiresAt).toISOString()} ran it, and no result had come by then. Check ${outDir} and runs.log before sending anything again. ${await logTail(bridgeDir)}`,
+        };
+      }
     }
-    if (nowMs >= deadline) {
+    if (state === "claimed" && nowMs >= deadline) {
       return {
         status: "timeout",
         id,
+        swept,
         message: `the bridge took request ${id} but has not finished it; check ${outDir} later. ${await logTail(bridgeDir)}`,
       };
     }
@@ -329,7 +381,9 @@ async function main(argv) {
   }
   if (outcome.status !== "done") {
     process.stderr.write(`${outcome.status}: ${outcome.message}\n`);
-    return outcome.status === "timeout" ? 3 : 1;
+    if (outcome.status === "timeout") return 3;
+    if (outcome.status === "cancel-failed") return 5;
+    return 1;
   }
   const shown = formatDone(outcome);
   process.stdout.write(shown.stdout);

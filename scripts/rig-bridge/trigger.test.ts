@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ROLLOUT_TIMEOUT_NOTE, runOnce } from "./runner.mjs";
+import { holdFile } from "./test-helpers.js";
 import { formatDone, newRequestId, parseCli, trigger } from "./trigger.mjs";
 
 let root: string;
@@ -439,3 +440,80 @@ describe("formatDone", () => {
     ).toMatchObject({ exitCode: 1, stderr: "" });
   });
 });
+
+describe.runIf(process.platform === "win32")(
+  "a cancel that hits a held file (re-review finding C)",
+  () => {
+    test("retries, then reports cancel-failed (may still run), never 'failed'", async () => {
+      let release: (() => Promise<void>) | undefined;
+      try {
+        const outcome = await trigger({
+          bridgeDir,
+          action: "status",
+          id: "busy-1",
+          runTask: async () => {
+            // The task "started" (exit 0) but never claims; someone holds the file.
+            release = await holdFile(
+              path.join(bridgeDir, "requests", "busy-1.json"),
+            );
+            return { ok: true, output: "SUCCESS" };
+          },
+          pickupTimeoutMs: 50,
+          cancelRetryMs: 300,
+          expiryMs: 1_500,
+          pollMs: 20,
+          timeoutMs: 10_000,
+        });
+        expect(outcome.status).toBe("cancel-failed");
+        expect(outcome.message).toMatch(/may still run/);
+        expect(outcome.message).toMatch(/out[\\/]busy-1/);
+        // Still pending: nothing claimed it, nothing moved it.
+        expect(pendingFiles()).toEqual(["busy-1.json"]);
+      } finally {
+        await release?.();
+      }
+    });
+
+    test("a hold released during the retries still cancels", async () => {
+      const outcome = await trigger({
+        bridgeDir,
+        action: "status",
+        id: "busy-2",
+        runTask: async () => {
+          const release = await holdFile(
+            path.join(bridgeDir, "requests", "busy-2.json"),
+          );
+          setTimeout(() => void release(), 300);
+          return { ok: true, output: "SUCCESS" };
+        },
+        pickupTimeoutMs: 50,
+        cancelRetryMs: 5_000,
+        pollMs: 20,
+        timeoutMs: 10_000,
+      });
+      expect(outcome.status).toBe("cancelled");
+      expect(existsSync(cancelledFile("busy-2"))).toBe(true);
+    });
+
+    test("the sweep leaves a held leftover pending, so it still blocks", async () => {
+      const file = path.join(bridgeDir, "requests", "held-left.json");
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, "{}");
+      const old = new Date(Date.now() - 10 * 60_000);
+      await utimes(file, old, old);
+      const release = await holdFile(file);
+      try {
+        const outcome = await trigger({
+          bridgeDir,
+          action: "status",
+          runTask: fakeTask([]),
+          cancelRetryMs: 200,
+        });
+        expect(outcome.status).toBe("pending-requests");
+        expect(outcome.message).toMatch(/held-left\.json/);
+      } finally {
+        await release();
+      }
+    });
+  },
+);

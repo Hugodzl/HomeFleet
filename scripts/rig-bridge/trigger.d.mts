@@ -17,6 +17,7 @@ export interface TriggerOutcome {
     | "pending-requests"
     | "trigger-failed"
     | "cancelled"
+    | "cancel-failed"
     | "timeout";
   id: string | null;
   message?: string;
@@ -30,11 +31,12 @@ export interface TriggerOutcome {
 export function cancelRequest(
   requestsDir: string,
   fileName: string,
-): Promise<"cancelled" | "claimed">;
+  options?: { retryMs?: number },
+): Promise<{ outcome: "cancelled" | "claimed" | "busy"; code?: string }>;
 
 export function sweepPending(
   requestsDir: string,
-  now?: () => number,
+  options?: { now?: () => number; cancelRetryMs?: number },
 ): Promise<{ swept: { file: string; reason: string }[]; pending: string[] }>;
 
 export function trigger(options: {
@@ -44,7 +46,13 @@ export function trigger(options: {
   args?: string[];
   timeoutMs?: number;
   pickupTimeoutMs?: number;
-  runTask?: (taskName: string) => { ok: boolean; output: string };
+  cancelRetryMs?: number;
+  expiryMs?: number;
+  runTask?: (
+    taskName: string,
+  ) =>
+    | { ok: boolean; output: string }
+    | Promise<{ ok: boolean; output: string }>;
   pollMs?: number;
   id?: string;
 }): Promise<TriggerOutcome>;
