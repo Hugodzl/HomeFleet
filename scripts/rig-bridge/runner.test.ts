@@ -544,10 +544,11 @@ describe.runIf(process.platform === "win32")(
       let outcome: Awaited<ReturnType<typeof runOnce>>;
       const started = Date.now();
       try {
-        outcome = await runOnce(baseOptions());
+        outcome = await runOnce(baseOptions({ claimRetryMs: 500 }));
       } finally {
         await release();
       }
+      // Bounded: the retry window plus a little, not until the hold ends.
       expect(Date.now() - started).toBeLessThan(5_000);
       expect(outcome.processed).toBeNull();
       const failures = (await readRunsLog()).filter(
@@ -563,6 +564,26 @@ describe.runIf(process.platform === "win32")(
       expect(existsSync(path.join(bridgeDir, "requests", "held1.json"))).toBe(
         true,
       );
+    });
+
+    test("a brief hold (an antivirus scan) is waited out and the request runs (second re-review 1)", async () => {
+      await writeRequest("held2", { id: "held2", action: "status", args: [] });
+      const release = await holdFile(
+        path.join(bridgeDir, "requests", "held2.json"),
+      );
+      const released = new Promise<void>((resolve) =>
+        setTimeout(() => void release().then(resolve), 400),
+      );
+      const outcome = await runOnce(baseOptions({ claimRetryMs: 5_000 }));
+      await released;
+      expect(outcome.processed).toBe("held2");
+      expect(await readResult("held2")).toMatchObject({
+        exitCode: 0,
+        error: null,
+      });
+      expect(
+        (await readRunsLog()).some((e) => e.event === "claim-failed"),
+      ).toBe(false);
     });
   },
 );

@@ -660,6 +660,7 @@ export async function runOnce(options) {
     expectSha256,
     skipHashCheck = false,
     timeoutsMs = {},
+    claimRetryMs = 3_000,
     packageQuery = queryPackage,
     now = Date.now,
   } = options;
@@ -702,6 +703,7 @@ export async function runOnce(options) {
             : lock === "busy"
               ? "another run holds the bridge lock; nothing was run. Retry when it is done (see runs.log)"
               : null,
+        claimRetryMs,
         run: { homefleetJs, env, timeoutsMs, packageQuery },
       });
       if (handledAs === "ran") {
@@ -723,6 +725,27 @@ export async function runOnce(options) {
   }
 }
 
+/** Rename errors that mean "someone holds the file", worth a retry. */
+const HELD = new Set(["EBUSY", "EPERM", "EACCES"]);
+
+/**
+ * rename, retried for up to `retryMs` while the source is held (an
+ * antivirus scan of a new file, say), then the last error is thrown. Bounded,
+ * so a hold that never ends still ends the run (re-review A).
+ */
+async function renameRetryingHeld(from, to, retryMs) {
+  const giveUpAt = Date.now() + retryMs;
+  for (;;) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      if (!HELD.has(error?.code) || Date.now() >= giveUpAt) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /**
  * Claims one request and writes its result.
  * @returns {Promise<"ran" | "refused" | "stop">} "ran" when an action ran;
@@ -738,6 +761,7 @@ async function handleRequest({
   now,
   runnerSha256,
   refusal,
+  claimRetryMs,
   run: { homefleetJs, env, timeoutsMs, packageQuery },
 }) {
   // Claim: a fresh out dir (fails if another run claimed it), then move the
@@ -760,7 +784,11 @@ async function handleRequest({
   }
   try {
     mtimeMs = (await stat(pending)).mtimeMs;
-    await rename(pending, path.join(outDir, "request.json"));
+    await renameRetryingHeld(
+      pending,
+      path.join(outDir, "request.json"),
+      claimRetryMs,
+    );
   } catch (error) {
     await rm(outDir, { recursive: true, force: true });
     const cancelled = error?.code === "ENOENT";

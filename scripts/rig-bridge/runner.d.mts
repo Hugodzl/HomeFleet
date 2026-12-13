@@ -74,6 +74,7 @@ export function runOnce(options: {
   expectSha256?: string;
   skipHashCheck?: boolean;
   timeoutsMs?: Record<string, number>;
+  claimRetryMs?: number;
   packageQuery?: () => Promise<PackageAnswer>;
   now?: () => number;
 }): Promise<{ processed: string | null; refused?: string }>;
