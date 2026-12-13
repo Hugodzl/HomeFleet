@@ -614,6 +614,24 @@ describe("hash check (installed copy, run as the task runs it)", () => {
     expect((await readRunsLog()).some((e) => e.event === "refused")).toBe(true);
   });
 
+  test("a usage error from the task is logged next to the installed runner (review finding 6)", async () => {
+    const { runner } = await install();
+    // What a trailing backslash used to produce: the quote swallowed and the
+    // remaining flags shifted.
+    const proc = spawnSync(
+      process.execPath,
+      [runner, `${bridgeDir}" --expect-sha256 abc --homefleet-js x`],
+      { encoding: "utf8" },
+    );
+    expect(proc.status).toBe(2);
+    const log = await readFile(
+      path.join(bridgeDir, "bin", "runner-errors.log"),
+      "utf8",
+    );
+    expect(log).toMatch(/usage error/);
+    expect(log).toContain("--expect-sha256 abc");
+  });
+
   test("a missing --expect-sha256 refuses to start", async () => {
     const { runner } = await install();
     const proc = spawnSync(

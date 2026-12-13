@@ -32,6 +32,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'bridge-path.ps1')
+$BridgeDir = Resolve-BridgeDir $BridgeDir
+
 $node = (Get-Command node -CommandType Application -ErrorAction Stop |
   Select-Object -First 1).Source
 if (-not $HomefleetJs) {
@@ -52,6 +55,8 @@ if ($installed.sha256 -notmatch '^[0-9a-f]{64}$') {
 
 function Format-Arg([string]$value) {
   if ($value -match '"') { throw "unsupported character in argument: $value" }
+  # A trailing backslash would escape the closing quote.
+  if ($value.EndsWith('\')) { throw "argument must not end with a backslash: $value" }
   return '"' + $value + '"'
 }
 $arguments = @(

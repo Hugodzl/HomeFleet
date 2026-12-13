@@ -41,4 +41,40 @@ describe("register-task.ps1", () => {
     );
     expect(proc.stdout.trim()).toBe("0");
   });
+
+  test("normalizes -BridgeDir and refuses quotes or a trailing backslash in task arguments (review finding 6)", () => {
+    expect(register).toMatch(
+      /\. \(Join-Path \$PSScriptRoot 'bridge-path\.ps1'\)/,
+    );
+    expect(register).toMatch(/\$BridgeDir = Resolve-BridgeDir \$BridgeDir/);
+    expect(register).toMatch(/\$value\.EndsWith\('\\'\)/);
+  });
+});
+
+describe.runIf(process.platform === "win32")("Resolve-BridgeDir", () => {
+  function resolve(input: string): { out: string; err: string } {
+    const script = `. '${path.join(here, "bridge-path.ps1")}'; Resolve-BridgeDir '${input}'`;
+    const proc = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8" },
+    );
+    return { out: proc.stdout.trim(), err: proc.stderr };
+  }
+
+  test.each([
+    ["D:\\HomeFleetRig\\", "D:\\HomeFleetRig"],
+    ["D:\\HomeFleetRig", "D:\\HomeFleetRig"],
+    ["D:\\HomeFleetRig\\\\", "D:\\HomeFleetRig"],
+    ["D:/HomeFleetRig/", "D:\\HomeFleetRig"],
+    ["D:\\a\\..\\HomeFleetRig", "D:\\HomeFleetRig"],
+  ])("%s → %s", (input, expected) => {
+    expect(resolve(input).out).toBe(expected);
+  });
+
+  test.each(["D:\\", "D:", "relative\\dir"])("%s is refused", (input) => {
+    const { out, err } = resolve(input);
+    expect(out).toBe("");
+    expect(err).toMatch(/bridge dir/i);
+  });
 });

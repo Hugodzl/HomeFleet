@@ -861,10 +861,30 @@ export function parseArgs(argv) {
   return out;
 }
 
+/**
+ * Under Task Scheduler stderr goes nowhere, so usage errors and crashes are
+ * also appended to `runner-errors.log` next to the installed runner
+ * (`<bridge>\\bin`), which works even when --bridge-dir is what's broken.
+ */
+async function logRunnerError(message, argv) {
+  const file = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "runner-errors.log",
+  );
+  const line = JSON.stringify({
+    at: new Date().toISOString(),
+    pid: process.pid,
+    error: message,
+    argv,
+  });
+  await appendFile(file, `${line}\n`).catch(() => {});
+}
+
 async function main(argv) {
   const parsed = parseArgs(argv);
   if (parsed === null) {
     process.stderr.write(`${USAGE}\n`);
+    await logRunnerError("usage error", argv);
     return 2;
   }
   const selfPath = fileURLToPath(import.meta.url);
@@ -876,6 +896,7 @@ async function main(argv) {
     if (parsed[flag] === undefined) {
       const name = `--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
       process.stderr.write(`missing ${name}\n${USAGE}\n`);
+      await logRunnerError(`usage error: missing ${name}`, argv);
       return 2;
     }
   }
@@ -900,8 +921,12 @@ if (
     (code) => {
       process.exitCode = code;
     },
-    (error) => {
+    async (error) => {
       process.stderr.write(`rig bridge runner failed: ${error?.stack}\n`);
+      await logRunnerError(
+        `runner failed: ${error?.stack}`,
+        process.argv.slice(2),
+      );
       process.exitCode = 1;
     },
   );
