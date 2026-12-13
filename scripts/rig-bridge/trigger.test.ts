@@ -40,7 +40,22 @@ beforeEach(async () => {
   );
 });
 
+/** Runners the tests started; awaited so none outlives its test. */
+let runners: Promise<unknown>[] = [];
+
+function startRunner(): Promise<unknown> {
+  const run = runOnce({
+    bridgeDir,
+    homefleetJs: fakeHomefleet,
+    skipHashCheck: true,
+  });
+  runners.push(run);
+  return run;
+}
+
 afterEach(async () => {
+  await Promise.allSettled(runners);
+  runners = [];
   await rm(root, { recursive: true, force: true });
 });
 
@@ -60,11 +75,7 @@ function cancelledFile(id: string): string {
 function fakeTask(calls: string[]) {
   return (taskName: string) => {
     calls.push(taskName);
-    void runOnce({
-      bridgeDir,
-      homefleetJs: fakeHomefleet,
-      skipHashCheck: true,
-    });
+    void startRunner();
     return { ok: true, output: "SUCCESS" };
   };
 }
@@ -172,24 +183,24 @@ describe("trigger", () => {
   test("the cancel never reports 'cancelled' for a request the real runner took", async () => {
     // The real runner, started late (after the pickup timeout): whichever
     // rename wins, the outcome and the files agree.
+    let runner: Promise<unknown> | undefined;
     const outcome = await trigger({
       bridgeDir,
       action: "status",
       id: "race-2",
       runTask: () => {
-        setTimeout(() => {
-          void runOnce({
-            bridgeDir,
-            homefleetJs: fakeHomefleet,
-            skipHashCheck: true,
-          });
-        }, 60);
+        runner = new Promise((resolve) =>
+          setTimeout(() => resolve(startRunner()), 60),
+        );
         return { ok: true, output: "SUCCESS" };
       },
       pickupTimeoutMs: 60,
       timeoutMs: 10_000,
       pollMs: 10,
     });
+    // The runner may still be cleaning up after losing the race: wait for
+    // it before looking at the files (second re-review 2).
+    await runner;
     if (outcome.status === "cancelled") {
       expect(existsSync(cancelledFile("race-2"))).toBe(true);
       expect(existsSync(path.join(bridgeDir, "out", "race-2"))).toBe(false);
