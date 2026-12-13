@@ -26,11 +26,14 @@ folder on `D:\`.
 ```
 agent (in the app)                        Task Scheduler (outside the app)
 ------------------                        --------------------------------
+trigger.mjs checks runner.lock and
+  that no request is pending
 trigger.mjs writes requests\<id>.json
 trigger.mjs runs schtasks /Run /TN ...  -> node <bridge>\bin\runner.mjs
                                              checks its own sha256
                                              takes runner.lock
-                                             validates the oldest request
+                                             claims the oldest request
+                                             refuses it if invalid or expired
                                              runs it (argv only, no shell)
                                              writes out\<id>\result.json
 trigger.mjs prints result.json        <-     appends runs.log
@@ -41,8 +44,10 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
 | Path | What |
 | --- | --- |
 | `bin\runner.mjs`, `bin\runner.sha256` | The installed runner and its hash, written by `install.mjs` |
-| `requests\<id>.json` | Pending requests, `{ "id", "action", "args" }` |
+| `bin\runner-errors.log` | Runner usage errors and crashes (its stderr goes nowhere under Task Scheduler) |
+| `requests\<id>.json` | Pending requests, `{ "id", "action", "args", "createdAt" }` |
 | `requests\rejected\` | Request files the runner refused to read (bad file name, reused id) |
+| `requests\cancelled\` | Requests the trigger cancelled before any run took them |
 | `out\<id>\request.json` | The request, moved here when a run takes it |
 | `out\<id>\result.json` | `id`, `action`, `args`, `exitCode`, `timedOut`, `note`, `startedAt`, `endedAt`, `error`, `runnerSha256`, `output` |
 | `out\<id>\stdout.txt`, `stderr.txt` | What the action printed (`probe` and `collect` print their report as JSON) |
@@ -51,18 +56,33 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
 
 **Rules the runner enforces:**
 
-- **One request per run**, the oldest. Each `schtasks /Run` handles one.
+- **At most one action per run.** The runner takes pending requests oldest
+  first. Each one it refuses (invalid, expired, busy, hash mismatch) gets
+  its result and the runner moves on; the first one that actually runs ends
+  the run.
 - **Strict validation.** An id is 1–64 letters, digits, `-` or `_`, and must
-  equal the file name. The body has exactly `id`, `action` and `args`. The
-  action is on the allowlist, `args` is an array of strings, and the count
-  and format match the action. Anything else gets a `result.json` with
-  `exitCode: null` and an `error`, and nothing runs.
+  equal the file name. The body has exactly `id`, `action`, `args` and
+  `createdAt` (an ISO date). The action is on the allowlist, `args` is an
+  array of strings, and the count and format match the action. Anything else
+  gets a `result.json` with `exitCode: null` and an `error`, and nothing
+  runs.
+- **Requests expire after 5 minutes.** A request's age counts from the
+  **older** of its `createdAt` and its file's modification time, so neither a
+  stale file with a fresh `createdAt` nor a future `createdAt` keeps it
+  alive. An expired request gets a `refused: expired` result and never runs.
+  This is what stops a request left behind by a killed trigger from running
+  at some later trigger.
 - **No shell.** `homefleet` is started as `node <homefleet.js> <argv…>`, with
   argv built by the runner from validated args.
-- **One run at a time.** A run that finds `runner.lock` held writes a
-  "another run holds the bridge lock" result and runs nothing. A lock is
-  stale when its pid is gone or it is over 90 minutes old; a stale lock is
-  logged and taken over.
+- **One run at a time.** The task is registered with `IgnoreNew`: while a run
+  is in progress, Task Scheduler drops a new `schtasks /Run` and still
+  reports success. So the **trigger** checks `runner.lock` before sending
+  and fails at once as busy (see [Using it](#using-it-agents)). The runner
+  also writes an "another run holds the bridge lock" result if it ever finds
+  the lock held, but `IgnoreNew` makes that path unreachable in practice. A
+  lock is stale when its pid is gone or it is over 90 minutes old; a stale
+  lock is logged and taken over. Two runs at once aren't safe, which
+  `IgnoreNew` prevents; see the backlog entry "From the PR 47 review".
 - **Timeouts.** `probe` and `collect` 1 minute, `status` 2 minutes,
   `fleet-upgrade-candidate` 60 minutes. A command past its timeout is killed
   and reported with `timedOut: true`. Killing the CLI doesn't stop a rollout
@@ -74,8 +94,9 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   run `collect` and read `rolloutStatus` before any retry, and never retry
   while its `state` is `running`.
 - **Hash check.** The task passes the sha256 recorded at install time. If
-  `bin\runner.mjs` no longer matches, the runner logs `refused` and touches
-  no request.
+  `bin\runner.mjs` no longer matches, the runner runs nothing. It logs
+  `refused` and answers every pending request with a `refused: runner
+  sha256 … does not match` result, so the trigger isn't left waiting.
 
 ## Actions
 
@@ -97,6 +118,15 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   redirects writes.
 - `inPackage`: true when the process has a package identity **or** its
   marker was redirected.
+- `markerKept`: whether the marker is still on disk. The probe keeps only
+  its own marker, and only when it ran outside a package, so it can be
+  checked in Explorer. Earlier `probe-*.txt` markers are deleted. In a
+  package, the marker and its redirected copies are deleted too.
+
+The probe fails closed. Only a missing `Packages` folder counts as "not
+redirected". If listing `Packages`, or checking a package's copy, fails for
+any other reason, the verdict is unknown: the result has `exitCode: 1`, an
+error, and `inPackage: null`.
 
 The identity check alone isn't enough. A Claude desktop shell gets 15700 (no
 identity), but its AppData writes are still redirected. This was checked on
@@ -142,8 +172,9 @@ from inside the package.
    powershell -ExecutionPolicy Bypass -File scripts\rig-bridge\register-task.ps1
    ```
 
-   Options: `-BridgeDir` (default `D:\HomeFleetRig`) and `-TaskName`
-   (default `HomeFleet Rig Bridge`). The script copies `runner.mjs` into
+   Options: `-BridgeDir` (default `D:\HomeFleetRig`; an absolute folder on a
+   drive, normalized without a trailing backslash) and `-TaskName` (default
+   `HomeFleet Rig Bridge`). The script copies `runner.mjs` into
    `<bridge>\bin`, records its sha256, and registers a task with no trigger
    (on demand only). The task runs as you, only while you're logged on (no
    stored password), without highest privileges, with a 2-hour limit and
@@ -168,15 +199,39 @@ node scripts/rig-bridge/trigger.mjs collect
 node scripts/rig-bridge/trigger.mjs fleet-upgrade-candidate v0.8.1-rc.1
 ```
 
-Options: `--bridge-dir`, `--task-name`, `--timeout-s`. The helper validates
-the request locally, writes it, runs `schtasks /Run`, waits for
-`result.json` and prints it with the captured output. Exit code 0 means the
-action ran and exited 0. 1 means it failed or was refused, 3 means the bridge
-didn't answer in time, and 2 is a usage error. 4 means a
-`fleet-upgrade-candidate` CLI timed out with the outcome unknown: the helper
-prints the note last, and the next step is `collect`, not a retry. If the task never takes the request (trigger failed,
-or timeout before pickup), the helper deletes it, so it can't run later by
-surprise.
+Options: `--bridge-dir`, `--task-name`, `--timeout-s`. The helper:
+
+1. validates the request locally;
+2. sends nothing, and says why, when `runner.lock` is held (**busy**) or
+   another request is still pending in `requests\`;
+3. writes the request (with `createdAt`) and runs `schtasks /Run`;
+4. waits for `result.json` and prints it with the captured output.
+
+If the task hasn't claimed the request within 60 seconds, or `schtasks`
+fails, the helper cancels it with one rename into `requests\cancelled\`.
+The runner claims with a rename of the same file, so only one of the two
+can win. If the runner won, the helper reports nothing as cancelled and
+keeps waiting for the result.
+
+A helper killed before it can cancel (Ctrl-C, a tool timeout) can leave its
+request pending. If the task already started, the runner still handles it.
+If not, the next trigger refuses to send while it is there, and any run
+refuses it once it is 5 minutes old. To drop it sooner, move it into
+`requests\cancelled\`.
+
+Exit codes:
+
+- 0: the action ran and exited 0.
+- 1: it failed, was refused, the bridge was busy, or the request was
+  cancelled.
+- 2: a usage error.
+- 3: the runner took the request but didn't finish in time.
+- 4: a `fleet-upgrade-candidate` CLI timed out and the outcome is unknown.
+  The helper prints the note last, and the next step is `collect`, not a
+  retry.
+
+On a cancel or a timeout, the helper shows the last lines of `runs.log` and
+of `bin\runner-errors.log`.
 
 `fleet-upgrade-candidate` runs only after Hugo's explicit go in chat for
 that specific run (AGENTS.md, rule 3). An agent still never approves the

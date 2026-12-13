@@ -87,7 +87,9 @@ an agent may run its allowlisted actions there with
 `scripts/rig-bridge/trigger.mjs` ([Rig bridge](docs/reference/rig-bridge.md)).
 Task Scheduler runs them outside the package.
 
-- `probe`, `status` and `collect` only read, so agents may run them as needed.
+- `status` and `collect` only read, and `probe` writes only its own marker
+  under `%LOCALAPPDATA%\homefleet-probe\`. Agents may run these three as
+  needed.
 - `fleet-upgrade-candidate` runs only after Hugo's explicit go in chat for
   that specific run. A go for one tag or one run doesn't cover the next.
 - Agents never register, edit or re-register the task, and never edit the

@@ -363,6 +363,21 @@ From the PR 42 review (release cache pruning):
   a prepare slower than 500 ms would still pass, so a regression could slip
   through on a slow machine (never a false failure).
 
+From the PR 47 review (rig bridge, `scripts/rig-bridge/`):
+
+- **Two runner instances at once aren't safe** (finding 7). This can't
+  happen today: the task is registered with `MultipleInstances IgnoreNew`.
+  It becomes must-fix if the task ever moves to `Parallel`.
+  - Taking over a stale lock is `rm` then create, so two runs can both take
+    it over.
+  - A reused pid keeps a dead run's lock "held" for up to 90 minutes
+    (`LOCK_STALE_MS`), so the trigger reports busy for that long.
+
+  The third gap the review named, picking the request before taking the
+  lock, was fixed in the PR: `runOnce` now takes the lock first. Fix: take
+  over with an atomic rename of the stale lock, and record the holder's
+  process start time next to its pid.
+
 ## Known technical debt (from v0.1)
 
 Carried over from the [v0.1 release-polish devlog](../devlog/2026-07-09-v01-release-polish.md).
