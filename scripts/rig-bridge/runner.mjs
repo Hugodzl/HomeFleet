@@ -94,9 +94,11 @@ export const ROLLOUT_TIMEOUT_NOTE =
  * actions without it run in-process.
  */
 const ACTIONS = new Map([
-  ["probe", { arity: 0, timeoutMs: 60_000 }],
+  // probe and collect run in-process: no timeout of their own (the probe's
+  // PowerShell package query has a 60 s one, in queryPackage).
+  ["probe", { arity: 0 }],
   ["status", { arity: 0, timeoutMs: 120_000, argv: () => ["status"] }],
-  ["collect", { arity: 0, timeoutMs: 60_000 }],
+  ["collect", { arity: 0 }],
   [
     "fleet-upgrade-candidate",
     {

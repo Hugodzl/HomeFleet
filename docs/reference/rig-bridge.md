@@ -49,7 +49,7 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
 | `requests\rejected\` | Request files the runner refused to read (bad file name, reused id) |
 | `requests\cancelled\` | Requests the trigger cancelled before any run took them |
 | `out\<id>\request.json` | The request, moved here when a run takes it |
-| `out\<id>\result.json` | `id`, `action`, `args`, `exitCode`, `timedOut`, `note`, `startedAt`, `endedAt`, `error`, `runnerSha256`, `output` |
+| `out\<id>\result.json` | `id`, `action`, `args`, `exitCode`, `timedOut`, `note`, `startedAt`, `endedAt`, `error`, `runnerSha256`, `stdout`, `stderr` (the names of the two files below, or `null`), `output` |
 | `out\<id>\stdout.txt`, `stderr.txt` | What the action printed (`probe` and `collect` print their report as JSON) |
 | `runs.log` | Append-only, one JSON line per event: `done`, `idle`, `refused`, `stale-lock`, `rejected-file`, `claim-failed` |
 | `runner.lock` | Held while a run is in progress |
@@ -70,8 +70,15 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   **older** of its `createdAt` and its file's modification time, so neither a
   stale file with a fresh `createdAt` nor a future `createdAt` keeps it
   alive. An expired request gets a `refused: expired` result and never runs.
-  This is what stops a request left behind by a killed trigger from running
-  at some later trigger.
+  A request born more than 60 seconds in the future (both its `createdAt`
+  and its mtime set ahead) gets `refused: future-dated`, since it would
+  otherwise never age. This is what stops a request left behind by a killed
+  trigger from running at some later trigger.
+- **A claim that fails ends the run.** If a request can't be moved into its
+  out folder (say another process holds the file), the runner logs one
+  `claim-failed` line with `"stopped": true` and ends the run; the request
+  stays pending. Only ENOENT, meaning the trigger cancelled it first, lets
+  the run go on to the next request.
 - **No shell.** `homefleet` is started as `node <homefleet.js> <argv…>`, with
   argv built by the runner from validated args.
 - **One run at a time.** The task is registered with `IgnoreNew`: while a run
@@ -83,10 +90,17 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   lock is stale when its pid is gone or it is over 90 minutes old; a stale
   lock is logged and taken over. Two runs at once aren't safe, which
   `IgnoreNew` prevents; see the backlog entry "From the PR 47 review".
-- **Timeouts.** `probe` and `collect` 1 minute, `status` 2 minutes,
-  `fleet-upgrade-candidate` 60 minutes. A command past its timeout is killed
-  and reported with `timedOut: true`. Killing the CLI doesn't stop a rollout
-  the daemon is already running.
+- **Timeouts.** They differ by action:
+  - `status` (2 minutes) and `fleet-upgrade-candidate` (60 minutes) run the
+    `homefleet` CLI as a child process. Past its timeout the CLI is killed
+    and the result has `timedOut: true`. Killing the CLI doesn't stop a
+    rollout the daemon is already running.
+  - `probe` runs in the runner itself. Only its PowerShell package query has
+    a timeout (60 seconds; past it the query fails and so does the probe).
+  - `collect` runs in the runner itself, with no timeout. It only reads
+    files, and at most the last 8 MiB of `homefleetd.err.log`.
+
+  The task's own 2-hour limit bounds the whole run.
 - **A timed-out `fleet-upgrade-candidate` is "outcome unknown", not
   "failed".** Its `result.json` has `timedOut: true` and a `note` saying that
   only the CLI was stopped and the rollout may still be running inside the
@@ -202,10 +216,15 @@ node scripts/rig-bridge/trigger.mjs fleet-upgrade-candidate v0.8.1-rc.1
 Options: `--bridge-dir`, `--task-name`, `--timeout-s`. The helper:
 
 1. validates the request locally;
-2. sends nothing, and says why, when `runner.lock` is held (**busy**) or
-   another request is still pending in `requests\`;
-3. writes the request (with `createdAt`) and runs `schtasks /Run`;
-4. waits for `result.json` and prints it with the captured output.
+2. sends nothing, and says why, when `runner.lock` is held (**busy**);
+3. cancels leftover pending requests the runner would refuse anyway: a bad
+   file name, or an age verdict of expired or future-dated (the runner's
+   own `requestAge` rule). Each one is moved into `requests\cancelled\` and
+   reported as swept;
+4. sends nothing when a **fresh** request is still pending, since another
+   trigger may be using it;
+5. writes the request (with `createdAt`) and runs `schtasks /Run`;
+6. waits for `result.json` and prints it with the captured output.
 
 If the task hasn't claimed the request within 60 seconds, or `schtasks`
 fails, the helper cancels it with one rename into `requests\cancelled\`.
@@ -213,25 +232,37 @@ The runner claims with a rename of the same file, so only one of the two
 can win. If the runner won, the helper reports nothing as cancelled and
 keeps waiting for the result.
 
+If the cancel can't happen because another process holds the request file,
+the helper retries for 3 seconds. After that it keeps polling for a result
+and retrying the cancel until the request's 5-minute expiry. If neither
+comes by then, it reports **cancel-failed**: the request may still have run
+or be running, so check `out\<id>` and `runs.log` before sending anything
+again. It never reports a request that may still run as failed.
+
 A helper killed before it can cancel (Ctrl-C, a tool timeout) can leave its
 request pending. If the task already started, the runner still handles it.
-If not, the next trigger refuses to send while it is there, and any run
-refuses it once it is 5 minutes old. To drop it sooner, move it into
-`requests\cancelled\`.
+If not, later triggers refuse to send for up to 5 minutes, then sweep it
+into `requests\cancelled\` and go on. To drop it sooner, move it there by
+hand.
 
-Exit codes:
+Statuses and exit codes:
 
-- 0: the action ran and exited 0.
-- 1: it failed, was refused, the bridge was busy, or the request was
-  cancelled.
-- 2: a usage error.
-- 3: the runner took the request but didn't finish in time.
-- 4: a `fleet-upgrade-candidate` CLI timed out and the outcome is unknown.
-  The helper prints the note last, and the next step is `collect`, not a
-  retry.
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| 0 | `done` | The action ran and exited 0. |
+| 1 | `done` | The action ran and failed, or the runner refused it (invalid, expired, future-dated, hash mismatch). The `result.json` `error` says which. |
+| 1 | `refused-locally` | The helper's own validation refused the request; nothing was written. |
+| 1 | `busy` | `runner.lock` is held; nothing was sent. |
+| 1 | `pending-requests` | A fresh request is still pending; nothing was sent. |
+| 1 | `trigger-failed` | `schtasks /Run` failed and the request was cancelled. |
+| 1 | `cancelled` | The task never picked the request up, and it was cancelled. |
+| 2 | (none) | A usage error. |
+| 3 | `timeout` | The runner took the request but didn't finish in time. |
+| 4 | `done` | A `fleet-upgrade-candidate` CLI timed out and the outcome is unknown. The helper prints the note last, and the next step is `collect`, not a retry. |
+| 5 | `cancel-failed` | The request couldn't be cancelled (a held file) and may still run. |
 
-On a cancel or a timeout, the helper shows the last lines of `runs.log` and
-of `bin\runner-errors.log`.
+On `cancelled`, `cancel-failed` or `timeout`, the helper shows the last
+lines of `runs.log` and of `bin\runner-errors.log`.
 
 `fleet-upgrade-candidate` runs only after Hugo's explicit go in chat for
 that specific run (AGENTS.md, rule 3). An agent still never approves the
