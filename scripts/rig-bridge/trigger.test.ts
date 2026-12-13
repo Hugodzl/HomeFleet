@@ -17,7 +17,13 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ROLLOUT_TIMEOUT_NOTE, runOnce } from "./runner.mjs";
 import { holdFile } from "./test-helpers.js";
-import { formatDone, newRequestId, parseCli, trigger } from "./trigger.mjs";
+import {
+  cancelRequest,
+  formatDone,
+  newRequestId,
+  parseCli,
+  trigger,
+} from "./trigger.mjs";
 
 let root: string;
 let bridgeDir: string;
@@ -191,6 +197,41 @@ describe("trigger", () => {
       expect(outcome.status).toBe("done");
       expect(existsSync(cancelledFile("race-2"))).toBe(false);
     }
+  });
+
+  test("a request another trigger's sweep moved away is reported cancelled, not taken (second re-review 3)", async () => {
+    const id = "swept-away";
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      id,
+      runTask: () => {
+        // Another trigger's sweep got there first.
+        const cancelled = path.join(bridgeDir, "requests", "cancelled");
+        mkdirSync(cancelled, { recursive: true });
+        renameSync(
+          path.join(bridgeDir, "requests", `${id}.json`),
+          path.join(cancelled, `${id}.json`),
+        );
+        return { ok: true, output: "SUCCESS" };
+      },
+      pickupTimeoutMs: 50,
+      timeoutMs: 3_000,
+      pollMs: 20,
+    });
+    expect(outcome.status).toBe("cancelled");
+  });
+
+  test("cancelRequest reads a file already in cancelled\\ as cancelled", async () => {
+    const requests = path.join(bridgeDir, "requests");
+    mkdirSync(path.join(requests, "cancelled"), { recursive: true });
+    writeFileSync(path.join(requests, "cancelled", "gone-1.json"), "{}");
+    expect(await cancelRequest(requests, "gone-1.json")).toEqual({
+      outcome: "cancelled",
+    });
+    expect(await cancelRequest(requests, "never-1.json")).toEqual({
+      outcome: "claimed",
+    });
   });
 
   test("a timeout after the request was taken keeps it and says so", async () => {

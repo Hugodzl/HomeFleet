@@ -24,6 +24,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -94,7 +95,8 @@ const HELD = new Set(["EBUSY", "EPERM", "EACCES"]);
 /**
  * Moves `requests/<fileName>` into `requests/cancelled/` with one rename.
  * The runner claims with a rename of the same file, so exactly one of the
- * two wins: ENOENT means the runner has it. A held file (EBUSY, EPERM,
+ * two wins: ENOENT means the runner has it, unless the file is already in
+ * cancelled\ (another trigger's sweep moved it). A held file (EBUSY, EPERM,
  * EACCES) is retried for `retryMs`, then reported as "busy".
  * @returns {Promise<{outcome: "cancelled" | "claimed" | "busy", code?: string}>}
  */
@@ -114,7 +116,14 @@ export async function cancelRequest(
       );
       return { outcome: "cancelled" };
     } catch (error) {
-      if (error?.code === "ENOENT") return { outcome: "claimed" };
+      if (error?.code === "ENOENT") {
+        // Gone from requests\: either a runner claimed it, or another
+        // trigger's sweep already moved it into cancelled\ (second
+        // re-review 3). Only the runner's claim means a result will come.
+        return existsSync(path.join(cancelledDir, fileName))
+          ? { outcome: "cancelled" }
+          : { outcome: "claimed" };
+      }
       if (!HELD.has(error?.code)) throw error;
       if (Date.now() >= giveUpAt) return { outcome: "busy", code: error.code };
     }
