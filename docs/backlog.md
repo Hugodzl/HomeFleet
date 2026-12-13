@@ -97,6 +97,24 @@ re-reads it after the restart instead of summarizing a stale poll. Pairs with
 the Phase 4 dashboard, which needs the same persisted status. The v0.6.0
 dashboard reads it.
 
+### Fleet rollout: name the peers it skips, and why
+
+Found in the v0.8.1-rc.1 rig run (devlog 028).
+`homefleet fleet upgrade` without `--nodes` only selects peers that are
+reachable, report a version, and aren't already on the target
+(`packages/daemon/src/upgrade/rollout.ts`, `select`). Every other known
+peer is dropped before the rollout starts, without a word.
+
+On the rig, the second node was unreachable, and the CLI printed only
+"Rolling out 0.8.1 to this node only." The same line would appear if that
+node were already on the release, so telling the two apart took a folder
+listing.
+
+Fix: the rollout returns the skipped peers with a reason (`unreachable`,
+`already on <version> (<hash12>)`, `version unknown`), and the CLI and the
+dashboard list them, for example "Skipping laptop: unreachable." The HFP
+change would be additive.
+
 ### Node lifecycle automation (daemon + model server)
 
 Keeping a node running is still hand work. The v0.5.0 rig rollout

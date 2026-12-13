@@ -110,12 +110,58 @@ known to be clean before anyone rebased. Everything deferred is in the
 
 ## The rig check
 
-Pending. `v0.8.1-rc.1` goes onto the rig with
-`homefleet fleet upgrade --candidate v0.8.1-rc.1`. It is the first candidate
-push between nodes: v0.8.0 went on by hand, because v0.7.0 had no
-`--candidate`. The hardware checks are in PRs 42 and 43: no false Node
-refusal on real tarballs, a `release cache pruned` line in each node's log,
-and no `0.x.y` folders left in `upgrades\`.
+Passed on 2026-12-13, on both nodes. This was the first candidate pushed
+between nodes: v0.8.0 went on by hand, because v0.7.0 had no `--candidate`.
+
+The first `homefleet fleet upgrade --candidate v0.8.1-rc.1` printed
+"Rolling out 0.8.1 to this node only." and upgraded only the pushing node,
+to sha256 `d33aa72bb212`. The other node wasn't reachable at that moment,
+and the default selection drops such a peer before the rollout starts,
+without a word. The rollout only reports a peer as unreachable once it is
+already in the list. A second push with `--nodes <name>` reached it.
+Telling "unreachable" apart from "already on this release" took a folder
+listing, so the [backlog](../docs/backlog.md) now has an entry to name
+every skipped peer with its reason.
+
+What the rig showed for B:
+
+- The pushing node logged `release cache pruned: removed 12 dirs, kept
+  releases/687217b8b37d, releases/d33aa72bb212`: every legacy `0.x.y`
+  folder from v0.5 onwards, gone in one pass.
+- Both nodes kept the same two entries: rc.1, and the pre-upgrade release
+  that the updater downloads as its rollback copy. Same hashes on both
+  nodes, so they cached the same bytes.
+- `upgrades\` has no `0.x.y` folders left on either node. The state files
+  survived: `updater.log` and `upgrade-state.json` on both, and
+  `rollout-status.json` on the pushing node. Only a node that drives a
+  rollout writes that file.
+- A `homefleet daemon restart` on each node logged no second prune.
+  Pruning converges.
+
+For A, the rig showed no false Node refusal on real tarballs. It couldn't
+show the check firing: the check runs in the upgrading daemon, and here
+that was still v0.8.0. That waits for the next candidate, as does B's
+rollback to a pruned-cache entry.
+
+The second node's `releases` folder had no "before" listing: the push
+reached it before the snapshot was taken. Its prune line and the two kept
+entries stand in for it.
+
+## After the rig: a bridge for the next one
+
+Every rig step this week went through Hugo's own terminal, because a
+Claude shell on Windows runs inside the app's MSIX package (rule 3). PR 47
+adds a Task Scheduler bridge, `scripts/rig-bridge/`. Hugo registers a task
+once. An agent writes a request file and triggers the task. A hash-pinned
+runner outside the package runs one allowlisted action: `probe`, `status`,
+`collect`, or a candidate push, the push only on Hugo's go for that run.
+
+It took one review and three re-reviews. The first review found that an
+upgrade request left behind by a killed trigger ran at the next trigger of
+any action. The fixes then added a runner that spun on a file it couldn't
+claim. The fix for that stopped at the first brief hold, such as an
+antivirus scan. Each round found a bug the round before had made. PR 47 was
+still in its last re-review when this entry was written.
 
 ## Notes for next time
 
