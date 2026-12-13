@@ -112,8 +112,8 @@ listing.
 
 Fix: the rollout returns the skipped peers with a reason (`unreachable`,
 `already on <version> (<hash12>)`, `version unknown`), and the CLI and the
-dashboard list them, for example "Skipping laptop: unreachable." The HFP
-change would be additive.
+dashboard list them, for example "Skipping laptop: unreachable."
+It would be an additive field on the rollout status.
 
 ### Node lifecycle automation (daemon + model server)
 
