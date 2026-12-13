@@ -36,3 +36,9 @@ export function parseCli(argv: string[]): {
   taskName?: string;
   timeoutMs?: number;
 } | null;
+
+export function formatDone(outcome: TriggerOutcome): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+};

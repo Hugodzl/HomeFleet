@@ -53,6 +53,16 @@ const MAX_ERR_LOG_BYTES = 8 * 1024 * 1024;
 export const APPMODEL_ERROR_NO_PACKAGE = 15700;
 
 /**
+ * Set as `note` when `fleet-upgrade-candidate` times out. A timeout is NOT
+ * a failure: the rollout runs inside the daemon, and only the CLI that was
+ * waiting on it was stopped.
+ */
+export const ROLLOUT_TIMEOUT_NOTE =
+  "Only the homefleet CLI was stopped; the rollout may still be running inside the daemon. " +
+  "This is not a failed upgrade. The real outcome is in this node's upgrades\\rollout-status.json: " +
+  'run the collect action and read rolloutStatus before any retry. Do not retry while its state is "running".';
+
+/**
  * The allowlist. `argv` builds the homefleet argv from validated args;
  * actions without it run in-process.
  */
@@ -70,6 +80,7 @@ const ACTIONS = new Map([
           ? null
           : `tag ${JSON.stringify(args[0])} is not a release candidate tag (vX.Y.Z-rc.N)`,
       argv: (args) => ["fleet", "upgrade", "--candidate", args[0]],
+      timeoutNote: ROLLOUT_TIMEOUT_NOTE,
     },
   ],
 ]);
@@ -578,6 +589,7 @@ export async function runOnce(options) {
       args: null,
       exitCode: null,
       timedOut: false,
+      note: null,
       startedAt,
       endedAt: null,
       error: null,
@@ -641,7 +653,8 @@ export async function runOnce(options) {
       result.stdout = "stdout.txt";
       result.stderr = "stderr.txt";
       if (run.timedOut) {
-        result.error = `timed out after ${timeoutMs} ms; the process was killed`;
+        result.error = `timed out after ${timeoutMs} ms; the homefleet CLI was killed`;
+        result.note = spec.timeoutNote ?? null;
       } else if (run.spawnError) {
         result.error = `could not start homefleet: ${run.spawnError.message}`;
       }

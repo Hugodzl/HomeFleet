@@ -3,6 +3,7 @@ export const TAG_PATTERN: RegExp;
 export const LOCK_STALE_MS: number;
 export const APPMODEL_ERROR_NO_PACKAGE: number;
 export const ACTION_NAMES: string[];
+export const ROLLOUT_TIMEOUT_NOTE: string;
 
 export interface BridgeRequest {
   id: string;

@@ -25,6 +25,7 @@ import { installRunner } from "./install.mjs";
 import {
   collect,
   LOCK_STALE_MS,
+  ROLLOUT_TIMEOUT_NOTE,
   resolveDataDir,
   runOnce,
   validateRequest,
@@ -234,6 +235,50 @@ describe("runOnce", () => {
     const result = await readResult("r4");
     expect(result.timedOut).toBe(true);
     expect(String(result.error)).toMatch(/timed out/);
+  });
+
+  test("a timed-out fleet-upgrade-candidate says the outcome is unknown, not failed", async () => {
+    await writeRequest("r4b", {
+      id: "r4b",
+      action: "fleet-upgrade-candidate",
+      args: ["v0.8.1-rc.1"],
+    });
+    await runOnce(
+      baseOptions({
+        env: { ...process.env, FAKE_SLEEP_MS: "20000" },
+        timeoutsMs: { "fleet-upgrade-candidate": 300 },
+      }),
+    );
+    const result = await readResult("r4b");
+    expect(result.timedOut).toBe(true);
+    expect(result.note).toBe(ROLLOUT_TIMEOUT_NOTE);
+    expect(String(result.note)).toMatch(/only the homefleet CLI was stopped/i);
+    expect(String(result.note)).toMatch(/rollout-status\.json/);
+    expect(String(result.note)).toMatch(/collect/);
+  });
+
+  test("no note on a timed-out status, nor on a normal run", async () => {
+    await writeRequest("r4c", { id: "r4c", action: "status", args: [] });
+    await runOnce(
+      baseOptions({
+        env: { ...process.env, FAKE_SLEEP_MS: "20000" },
+        timeoutsMs: { status: 300 },
+      }),
+    );
+    expect(await readResult("r4c")).toMatchObject({
+      timedOut: true,
+      note: null,
+    });
+    await writeRequest("r4d", {
+      id: "r4d",
+      action: "fleet-upgrade-candidate",
+      args: ["v0.8.1-rc.1"],
+    });
+    await runOnce(baseOptions());
+    expect(await readResult("r4d")).toMatchObject({
+      timedOut: false,
+      note: null,
+    });
   });
 
   test("an unknown action gets an error result and runs nothing", async () => {

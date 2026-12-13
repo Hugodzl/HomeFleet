@@ -44,7 +44,7 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
 | `requests\<id>.json` | Pending requests, `{ "id", "action", "args" }` |
 | `requests\rejected\` | Request files the runner refused to read (bad file name, reused id) |
 | `out\<id>\request.json` | The request, moved here when a run takes it |
-| `out\<id>\result.json` | `id`, `action`, `args`, `exitCode`, `timedOut`, `startedAt`, `endedAt`, `error`, `runnerSha256`, `output` |
+| `out\<id>\result.json` | `id`, `action`, `args`, `exitCode`, `timedOut`, `note`, `startedAt`, `endedAt`, `error`, `runnerSha256`, `output` |
 | `out\<id>\stdout.txt`, `stderr.txt` | What the action printed (`probe` and `collect` print their report as JSON) |
 | `runs.log` | Append-only, one JSON line per event: `done`, `idle`, `refused`, `stale-lock`, `rejected-file`, `claim-failed` |
 | `runner.lock` | Held while a run is in progress |
@@ -67,6 +67,12 @@ The bridge dir (default `D:\HomeFleetRig`) holds:
   `fleet-upgrade-candidate` 60 minutes. A command past its timeout is killed
   and reported with `timedOut: true`. Killing the CLI doesn't stop a rollout
   the daemon is already running.
+- **A timed-out `fleet-upgrade-candidate` is "outcome unknown", not
+  "failed".** Its `result.json` has `timedOut: true` and a `note` saying that
+  only the CLI was stopped and the rollout may still be running inside the
+  daemon. The real outcome is in this node's `upgrades\rollout-status.json`:
+  run `collect` and read `rolloutStatus` before any retry, and never retry
+  while its `state` is `running`.
 - **Hash check.** The task passes the sha256 recorded at install time. If
   `bin\runner.mjs` no longer matches, the runner logs `refused` and touches
   no request.
@@ -165,8 +171,10 @@ node scripts/rig-bridge/trigger.mjs fleet-upgrade-candidate v0.8.1-rc.1
 Options: `--bridge-dir`, `--task-name`, `--timeout-s`. The helper validates
 the request locally, writes it, runs `schtasks /Run`, waits for
 `result.json` and prints it with the captured output. Exit code 0 means the
-action ran and exited 0. 1 means it failed or was refused, 3 is a timeout,
-and 2 is a usage error. If the task never takes the request (trigger failed,
+action ran and exited 0. 1 means it failed or was refused, 3 means the bridge
+didn't answer in time, and 2 is a usage error. 4 means a
+`fleet-upgrade-candidate` CLI timed out with the outcome unknown: the helper
+prints the note last, and the next step is `collect`, not a retry. If the task never takes the request (trigger failed,
 or timeout before pickup), the helper deletes it, so it can't run later by
 surprise.
 

@@ -12,7 +12,9 @@
  * or timeout, so it can't run later by surprise at the next trigger.
  *
  * Exit code: 0 when the action ran and exited 0; 1 when it failed or was
- * refused; 3 on timeout; 2 on a usage error.
+ * refused; 3 when the bridge itself timed out; 4 when the runner timed out
+ * the homefleet CLI of a rollout (outcome unknown: check rolloutStatus with
+ * `collect`); 2 on a usage error.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -175,10 +177,34 @@ async function main(argv) {
     process.stderr.write(`${outcome.status}: ${outcome.message}\n`);
     return outcome.status === "timeout" ? 3 : 1;
   }
-  process.stdout.write(`${JSON.stringify(outcome.result, null, 2)}\n`);
-  if (outcome.stdout) process.stdout.write(`--- stdout ---\n${outcome.stdout}`);
-  if (outcome.stderr) process.stdout.write(`--- stderr ---\n${outcome.stderr}`);
-  return outcome.result.exitCode === 0 && outcome.result.error === null ? 0 : 1;
+  const shown = formatDone(outcome);
+  process.stdout.write(shown.stdout);
+  if (shown.stderr) process.stderr.write(shown.stderr);
+  return shown.exitCode;
+}
+
+/**
+ * What the CLI prints for a finished request, and its exit code. A result
+ * with a `note` (a timed-out fleet-upgrade-candidate) exits 4, "outcome
+ * unknown", not 1, and the note is printed last, where it is seen.
+ */
+export function formatDone(outcome) {
+  const { result } = outcome;
+  let stdout = `${JSON.stringify(result, null, 2)}\n`;
+  if (outcome.stdout) stdout += `--- stdout ---\n${outcome.stdout}`;
+  if (outcome.stderr) stdout += `--- stderr ---\n${outcome.stderr}`;
+  if (result.note) {
+    return {
+      stdout,
+      stderr: `\nOUTCOME UNKNOWN (timed out): ${result.note}\n`,
+      exitCode: 4,
+    };
+  }
+  return {
+    stdout,
+    stderr: "",
+    exitCode: result.exitCode === 0 && result.error === null ? 0 : 1,
+  };
 }
 
 if (

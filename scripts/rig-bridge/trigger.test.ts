@@ -7,8 +7,8 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { runOnce } from "./runner.mjs";
-import { newRequestId, parseCli, trigger } from "./trigger.mjs";
+import { ROLLOUT_TIMEOUT_NOTE, runOnce } from "./runner.mjs";
+import { formatDone, newRequestId, parseCli, trigger } from "./trigger.mjs";
 
 let root: string;
 let bridgeDir: string;
@@ -151,5 +151,39 @@ describe("ids and CLI", () => {
     });
     expect(parseCli([])).toBeNull();
     expect(parseCli(["status", "--timeout-s", "-1"])).toBeNull();
+  });
+});
+
+describe("formatDone", () => {
+  const base = {
+    status: "done" as const,
+    id: "x",
+    stdout: "out\n",
+    stderr: null,
+  };
+
+  test("a timed-out rollout exits 4 and prints the note last, on stderr", () => {
+    const shown = formatDone({
+      ...base,
+      result: {
+        exitCode: null,
+        timedOut: true,
+        error: "timed out after 300 ms; the homefleet CLI was killed",
+        note: ROLLOUT_TIMEOUT_NOTE,
+      },
+    });
+    expect(shown.exitCode).toBe(4);
+    expect(shown.stderr).toMatch(/^\nOUTCOME UNKNOWN \(timed out\): /);
+    expect(shown.stderr).toContain(ROLLOUT_TIMEOUT_NOTE);
+    expect(shown.stdout).toContain('"timedOut": true');
+  });
+
+  test("success exits 0, a failure 1, without a note", () => {
+    expect(
+      formatDone({ ...base, result: { exitCode: 0, error: null, note: null } }),
+    ).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(
+      formatDone({ ...base, result: { exitCode: 2, error: null, note: null } }),
+    ).toMatchObject({ exitCode: 1, stderr: "" });
   });
 });
