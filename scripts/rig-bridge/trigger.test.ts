@@ -11,7 +11,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -263,6 +263,98 @@ describe("trigger", () => {
     expect(outcome.message).toMatch(/left-behind/);
     expect(calls).toEqual([]);
     expect(pendingFiles()).toEqual(["left-behind.json"]);
+  });
+
+  async function leaveRequest(
+    name: string,
+    body: unknown,
+    mtimeOffsetMs = 0,
+  ): Promise<string> {
+    const dir = path.join(bridgeDir, "requests");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, name);
+    await writeFile(file, JSON.stringify(body));
+    const t = new Date(Date.now() + mtimeOffsetMs);
+    await utimes(file, t, t);
+    return file;
+  }
+
+  test("an expired leftover request is cancelled and the new one is sent (re-review finding B)", async () => {
+    // A trigger killed after writing its request, before the task ran.
+    await leaveRequest(
+      "left-1.json",
+      {
+        id: "left-1",
+        action: "fleet-upgrade-candidate",
+        args: ["v0.8.1-rc.1"],
+        createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      },
+      -10 * 60_000,
+    );
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      runTask: fakeTask([]),
+      pollMs: 20,
+      timeoutMs: 10_000,
+    });
+    expect(outcome.status).toBe("done");
+    expect(outcome.result).toMatchObject({ action: "status", exitCode: 0 });
+    expect(outcome.swept).toEqual([
+      expect.objectContaining({ file: "left-1.json", reason: "expired" }),
+    ]);
+    expect(existsSync(cancelledFile("left-1"))).toBe(true);
+    expect(existsSync(path.join(bridgeDir, "out", "left-1"))).toBe(false);
+  });
+
+  test.each([
+    ["bad name.json", { id: "bad name" }, 0, "invalid id"],
+    [
+      "future-1.json",
+      {
+        id: "future-1",
+        action: "status",
+        args: [],
+        createdAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      },
+      10 * 60_000,
+      "future-dated",
+    ],
+    ["old-garbage.json", "not json", -10 * 60_000, "expired"],
+  ])("a leftover %s is cancelled (%s)", async (name, body, offset, reason) => {
+    await leaveRequest(name, body, offset);
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      runTask: fakeTask([]),
+      pollMs: 20,
+      timeoutMs: 10_000,
+    });
+    expect(outcome.status).toBe("done");
+    expect(outcome.swept).toEqual([
+      expect.objectContaining({ file: name, reason }),
+    ]);
+    expect(
+      existsSync(path.join(bridgeDir, "requests", "cancelled", name)),
+    ).toBe(true);
+  });
+
+  test("a fresh pending request still blocks, and the message names it", async () => {
+    await leaveRequest("fresh-1.json", {
+      id: "fresh-1",
+      action: "status",
+      args: [],
+      createdAt: new Date().toISOString(),
+    });
+    const outcome = await trigger({
+      bridgeDir,
+      action: "status",
+      runTask: fakeTask([]),
+    });
+    expect(outcome.status).toBe("pending-requests");
+    expect(outcome.message).toMatch(/fresh-1\.json/);
+    expect(outcome.message).not.toMatch(/next run refuses/);
+    expect(pendingFiles()).toEqual(["fresh-1.json"]);
   });
 
   test("the request carries a createdAt", async () => {

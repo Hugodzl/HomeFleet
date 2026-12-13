@@ -23,13 +23,22 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ACTION_NAMES,
+  ID_PATTERN,
   REQUEST_MAX_AGE_MS,
   readLockState,
+  requestAge,
   validateRequest,
 } from "./runner.mjs";
 
@@ -79,6 +88,77 @@ async function readIfExists(file) {
 }
 
 /**
+ * Moves `requests/<fileName>` into `requests/cancelled/` with one rename.
+ * The runner claims with a rename of the same file, so exactly one of the
+ * two wins: ENOENT means the runner has it.
+ * @returns {Promise<"cancelled" | "claimed">}
+ */
+export async function cancelRequest(requestsDir, fileName) {
+  const cancelledDir = path.join(requestsDir, "cancelled");
+  await mkdir(cancelledDir, { recursive: true });
+  try {
+    await rename(
+      path.join(requestsDir, fileName),
+      path.join(cancelledDir, fileName),
+    );
+    return "cancelled";
+  } catch (error) {
+    if (error?.code === "ENOENT") return "claimed";
+    throw error;
+  }
+}
+
+/**
+ * Cancels pending requests the runner would refuse anyway: a bad id, or an
+ * age verdict (requestAge, the runner's own rule) of expired or
+ * future-dated. Returns what it swept and what is still pending.
+ */
+export async function sweepPending(requestsDir, now = Date.now) {
+  const swept = [];
+  const pending = [];
+  const names = (await readdir(requestsDir, { withFileTypes: true }))
+    .filter((e) => e.isFile() && e.name.endsWith(".json"))
+    .map((e) => e.name);
+  for (const name of names) {
+    const file = path.join(requestsDir, name);
+    let reason = null;
+    if (!ID_PATTERN.test(name.slice(0, -".json".length))) {
+      reason = "invalid id";
+    } else {
+      let mtimeMs;
+      try {
+        mtimeMs = (await stat(file)).mtimeMs;
+      } catch {
+        continue; // Gone: claimed meanwhile.
+      }
+      let createdAtMs = Number.NaN;
+      try {
+        const body = JSON.parse(await readFile(file, "utf8"));
+        if (typeof body?.createdAt === "string") {
+          createdAtMs = Date.parse(body.createdAt);
+        }
+      } catch {
+        // Unreadable: its mtime alone decides.
+      }
+      const { verdict } = requestAge({ createdAtMs, mtimeMs, now: now() });
+      if (verdict !== "fresh") reason = verdict;
+    }
+    if (reason === null) {
+      pending.push(name);
+      continue;
+    }
+    try {
+      if ((await cancelRequest(requestsDir, name)) === "cancelled") {
+        swept.push({ file: name, reason });
+      }
+    } catch {
+      pending.push(name); // Couldn't move it: it still blocks.
+    }
+  }
+  return { swept, pending };
+}
+
+/**
  * Sends one request and waits for its result. `runTask` and `pollMs` are
  * test seams.
  * @returns {Promise<import("./trigger.d.mts").TriggerOutcome>}
@@ -114,14 +194,17 @@ export async function trigger({
 
   const requestsDir = path.join(bridgeDir, "requests");
   await mkdir(requestsDir, { recursive: true });
-  const pending = (await readdir(requestsDir, { withFileTypes: true }))
-    .filter((e) => e.isFile() && e.name.endsWith(".json"))
-    .map((e) => e.name);
+  // Only a trigger starts a run, so a request left behind by a killed
+  // trigger would block every later one. Leftovers the runner would refuse
+  // anyway (expired, future-dated, bad id) are cancelled here; a fresh one
+  // still blocks (re-review finding B).
+  const { swept, pending } = await sweepPending(requestsDir);
   if (pending.length > 0) {
     return {
       status: "pending-requests",
       id: null,
-      message: `nothing was sent: ${pending.join(", ")} still waiting in ${requestsDir}. The next run refuses them if they are over ${REQUEST_MAX_AGE_MS / 60_000} minutes old; to drop them now, move them into ${path.join(requestsDir, "cancelled")}`,
+      swept,
+      message: `nothing was sent: ${pending.join(", ")} still waiting in ${requestsDir}, less than ${REQUEST_MAX_AGE_MS / 60_000} minutes old. Another trigger may be using it: wait for it to finish. A leftover is cancelled automatically once it is ${REQUEST_MAX_AGE_MS / 60_000} minutes old; to drop it now, move it into ${path.join(requestsDir, "cancelled")}`,
     };
   }
 
@@ -134,17 +217,7 @@ export async function trigger({
   // Cancelling is one rename out of requests\. The runner claims with a
   // rename of the same file, so exactly one of the two wins: ENOENT here
   // means the runner has it, and its result will come.
-  const cancel = async () => {
-    const cancelledDir = path.join(requestsDir, "cancelled");
-    await mkdir(cancelledDir, { recursive: true });
-    try {
-      await rename(requestFile, path.join(cancelledDir, `${id}.json`));
-      return "cancelled";
-    } catch (error) {
-      if (error?.code === "ENOENT") return "claimed";
-      throw error;
-    }
-  };
+  const cancel = () => cancelRequest(requestsDir, `${id}.json`);
 
   let claimed = false;
   const started = runTask(taskName);
@@ -169,6 +242,7 @@ export async function trigger({
       return {
         status: "done",
         id,
+        swept,
         result: JSON.parse(text),
         stdout: await readIfExists(path.join(outDir, "stdout.txt")),
         stderr: await readIfExists(path.join(outDir, "stderr.txt")),
@@ -248,6 +322,11 @@ async function main(argv) {
     return 2;
   }
   const outcome = await trigger(parsed);
+  for (const { file, reason } of outcome.swept ?? []) {
+    process.stderr.write(
+      `cancelled a leftover request ${file} (${reason}) into requests\\cancelled\n`,
+    );
+  }
   if (outcome.status !== "done") {
     process.stderr.write(`${outcome.status}: ${outcome.message}\n`);
     return outcome.status === "timeout" ? 3 : 1;

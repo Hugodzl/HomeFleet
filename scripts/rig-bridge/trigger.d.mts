@@ -24,7 +24,18 @@ export interface TriggerOutcome {
   result?: any;
   stdout?: string | null;
   stderr?: string | null;
+  swept?: { file: string; reason: string }[];
 }
+
+export function cancelRequest(
+  requestsDir: string,
+  fileName: string,
+): Promise<"cancelled" | "claimed">;
+
+export function sweepPending(
+  requestsDir: string,
+  now?: () => number,
+): Promise<{ swept: { file: string; reason: string }[]; pending: string[] }>;
 
 export function trigger(options: {
   bridgeDir?: string;
