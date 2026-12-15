@@ -160,8 +160,9 @@ It took one review and three re-reviews. The first review found that an
 upgrade request left behind by a killed trigger ran at the next trigger of
 any action. The fixes then added a runner that spun on a file it couldn't
 claim. The fix for that stopped at the first brief hold, such as an
-antivirus scan. Each round found a bug the round before had made. PR 47 was
-still in its last re-review when this entry was written.
+antivirus scan. Each round found a bug the round before had made. The third
+re-review came back clean, and PR 47 merged on 2026-12-13. Its real-hardware
+check is in the addendum below.
 
 ## Notes for next time
 
@@ -172,3 +173,40 @@ still in its last re-review when this entry was written.
 - Background waits in a Claude shell need tools that are actually there:
   this bash has no `jq`, and two CI-wait loops spun silently until stopped.
   `gh pr checks --watch` needs nothing else.
+
+## Addendum, 2026-12-15: the bridge on real hardware
+
+Hugo registered the bridge on the laptop with
+`scripts\rig-bridge\register-task.ps1`, from his own terminal. It uses the
+default `D:\HomeFleetRig` and a task named "HomeFleet Rig Bridge".
+
+The checks, in order:
+
+1. **Hugo's probe, from his own terminal.** The result was `inPackage: false`
+   and `appDataVirtualized: false`, with no copies of the marker in any
+   package's LocalCache. `GetCurrentPackageFullName` returned 15700 ("no
+   package"), as it also does inside a Claude shell. That is why the marker
+   check, not the API, decides the verdict.
+2. **The same probe, triggered from a Claude shell inside the MSIX package.**
+   This is the case the bridge exists for, and it gave the same verdict. The
+   trigger only writes a request on `D:\` and calls `schtasks /Run`. The Task
+   Scheduler service starts the runner, so nothing in the package's process
+   tree launches it.
+3. **`status` and `collect` from the Claude shell.** `status` returned the
+   real daemon: 0.8.1, `releaseSha256` `d33aa72bb212`, `lastUpgrade 0.8.0 →
+   0.8.1 succeeded`. `collect` read the real data dir: the same prune line
+   and release folders Hugo had checked by hand on the 13th. All of these
+   runs reported the same installed runner hash.
+4. **Explorer, the observer outside the package.** Each probe keeps only its
+   own marker and deletes the earlier ones. After a second probe from the
+   Claude shell, Explorer showed the new marker and no longer showed the old
+   one. A new file plus a deleted one is two effects that only a process
+   acting on the real disk could make.
+
+Read-only rig checks on the laptop can now come from agents. A candidate
+push still runs only on Hugo's go for that run (AGENTS.md rule 3). The tower
+had no bridge yet; registering it there is next.
+
+Earlier that day, `homefleet status` from a Claude shell couldn't reach the
+laptop daemon, because it was not running. Hugo started it from his own
+terminal. Why it stopped after the 13th is not known yet.
