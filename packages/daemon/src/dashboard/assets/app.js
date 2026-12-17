@@ -19,7 +19,13 @@ import {
 } from "./fleet-ui.js";
 import { createJobsTable } from "./jobs-ui.js";
 import { createUpgradeUi } from "./upgrade-ui.js";
-import { fleetRows, helpText, jobRows } from "./view-model.js";
+import {
+  fleetRows,
+  helpText,
+  jobRows,
+  renderErrorText,
+  renderIsolated,
+} from "./view-model.js";
 
 const POLL_MS = 3000;
 let lastSuccessAt;
@@ -40,36 +46,69 @@ const fleetTable = createFleetTable(fleetEl, {
 });
 const jobsTable = createJobsTable(jobsEl);
 
+/**
+ * Draws every section on its own: a section that throws is reported as a
+ * page error and does not stop the others. Returns what failed.
+ */
 function render(status, nodes, jobs, now) {
-  const rows = fleetRows(status, nodes);
-  latest = { status, rows };
-  renderSummary(rows);
-  renderUpgradeBanner(rows, status.availableUpgrade);
-  if (!hasFocusedFormControl(fleetEl)) {
-    fleetTable.render(rows);
+  /** @type {Array<[string, () => void]>} */
+  const sections = [
+    [
+      "summary",
+      () => {
+        renderSummary(latest.rows);
+      },
+    ],
+    [
+      "upgrade banner",
+      () => {
+        renderUpgradeBanner(latest.rows, status.availableUpgrade);
+      },
+    ],
+    [
+      "fleet",
+      () => {
+        if (!hasFocusedFormControl(fleetEl)) {
+          fleetTable.render(latest.rows);
+        }
+      },
+    ],
+    [
+      "jobs",
+      () => {
+        if (!hasFocusedFormControl(jobsEl)) {
+          jobsTable.render(jobRows(jobs, now));
+        }
+      },
+    ],
+  ];
+  const failures = renderIsolated([
+    [
+      "fleet data",
+      () => {
+        latest = { status, rows: fleetRows(status, nodes) };
+      },
+    ],
+  ]);
+  if (failures.length > 0) {
+    return failures;
   }
-  if (!hasFocusedFormControl(jobsEl)) {
-    jobsTable.render(jobRows(jobs, now));
-  }
+  return renderIsolated(sections);
 }
 
 async function refresh() {
   const banner = document.getElementById("banner");
+  let status;
+  let nodes;
+  let jobs;
+  let mayHideBanner;
   try {
-    const [status, nodes, jobs] = await Promise.all([
+    [status, nodes, jobs] = await Promise.all([
       getJson("/control/status?dashboard=1"),
       getJson("/control/nodes"),
       getJson("/control/jobs"),
     ]);
-    const now = Date.now();
-    const mayHideBanner = upgradeUi.onRefreshOk(status);
-    render(status, nodes.nodes, jobs, now);
-    lastSuccessAt = now;
-    if (mayHideBanner) {
-      banner.hidden = true;
-    }
-    document.getElementById("updated").textContent =
-      `Updated ${new Date(now).toLocaleTimeString()}`;
+    mayHideBanner = upgradeUi.onRefreshOk(status);
   } catch (error) {
     if (upgradeUi.onRefreshFailed()) {
       return;
@@ -81,6 +120,25 @@ async function refresh() {
         : new Date(lastSuccessAt).toLocaleTimeString();
     banner.textContent = `Daemon unreachable (${error instanceof Error ? error.message : "request failed"}). Last update: ${last}. Retrying…`;
     banner.hidden = false;
+    return;
+  }
+  // The daemon answered. From here a throw is a drawing bug, not an outage:
+  // render() isolates each section and nothing below reaches onRefreshFailed
+  // (which tracks restarts).
+  const now = Date.now();
+  lastSuccessAt = now;
+  document.getElementById("updated").textContent =
+    `Updated ${new Date(now).toLocaleTimeString()}`;
+  const failures = render(status, nodes.nodes, jobs, now);
+  if (!mayHideBanner) {
+    return;
+  }
+  if (failures.length > 0) {
+    banner.classList.remove("info");
+    banner.textContent = renderErrorText(failures);
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
   }
 }
 

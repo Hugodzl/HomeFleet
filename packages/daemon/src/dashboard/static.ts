@@ -88,6 +88,11 @@ const ASSETS: ReadonlyMap<string, StaticAsset> = new Map([
   ],
 ]);
 
+/** Every path the dashboard serves (for tests that compare it to the files). */
+export function staticPaths(): string[] {
+  return [...ASSETS.keys()];
+}
+
 /** The asset served at exactly `pathname`, or `undefined`. */
 export function lookupStaticAsset(pathname: string): StaticAsset | undefined {
   return ASSETS.get(pathname);

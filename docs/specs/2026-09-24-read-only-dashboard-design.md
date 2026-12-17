@@ -308,7 +308,8 @@ the badge appears on the very next poll.
 
 A visual and structural cleanup; no new route, no new mutation and no
 daemon change. The CSP, the textContent-only rule and the one-POST-call-site
-rule are unchanged.
+rule are unchanged; `postJson` also refuses at runtime any path but the two
+upgrade routes.
 
 **Layout** (top to bottom): a top bar (name, fleet summary of nodes online /
 offline and jobs running, Check for updates, Refresh); the upgrade banner,
@@ -340,7 +341,8 @@ the jobs table.
 - **Themes.** Colours are custom properties on `:root`: a light block
   (default, "cool white") and a dark block under `prefers-color-scheme`
   ("skin 1"). Components read only the properties. `theme.contrast.test.ts`
-  holds every text pair to WCAG AA (4.5:1) and the focus ring and control
+  holds every text pair the stylesheet uses, including muted text on every
+  background it sits on, to WCAG AA (4.5:1), and the focus ring and control
   border to 3:1.
 - **Narrow screens.** Under 640 px each row stacks into a labelled block, so
   the page never scrolls sideways.
@@ -352,6 +354,10 @@ progress polling, the restart banner and the reload. `view-model.js` stays the
 pure logic. The scan test now reads every `.js` in the assets directory and
 treats them as one source: one POST call site (in `api.js`), only the two
 upgrade routes, no module outside `api.js` may call `fetch`, no HTML sinks.
+
+**Render errors.** Each section (summary, banner, fleet, jobs) draws inside
+`renderIsolated`; one that throws shows a "Page error" banner and leaves the
+others and the restart tracking alone, instead of looking like a daemon outage.
 
 **Patch in place.** A poll no longer replaces children wholesale. Rows are
 keyed and keep their elements; only changed text is written and the chips are

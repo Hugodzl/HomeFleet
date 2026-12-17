@@ -7,7 +7,7 @@
   color-scheme: light dark;
   --bg: #f6f7f9;
   --text: #1c2430;
-  --muted: #606a78;
+  --muted: #5b6572;
   --line: #dde2e8;
   --control-border: #7a8696;
   --focus: #0a58a6;
@@ -21,7 +21,7 @@
   --busy-bg: #fbebc8;
   --busy-text: #7a5206;
   --offline-bg: #e8ebef;
-  --offline-text: #606a78;
+  --offline-text: #5b6572;
   --bad-bg: #fbdcd8;
   --bad-text: #9b1c1c;
   --chip-bg: #e8ebef;
@@ -45,7 +45,7 @@
     --busy-bg: #3a2d0e;
     --busy-text: #f0c46a;
     --offline-bg: #2a2f36;
-    --offline-text: #8b98a5;
+    --offline-text: #919eac;
     --bad-bg: #3d1a1c;
     --bad-text: #ff9b94;
     --chip-bg: #222a33;
@@ -519,4 +519,8 @@ dialog p {
   .step::after {
     display: none;
   }
+}
+.timing {
+  display: block;
+  font-size: 12px;
 }

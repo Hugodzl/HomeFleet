@@ -22,10 +22,14 @@ function props(block: string): Record<string, string> {
   );
 }
 
-const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
+const lightBlock = /^:root\s*\{([^}]*)\}/m.exec(css)?.[1] ?? "";
+const darkBlock =
+  /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}/.exec(
+    css,
+  )?.[1] ?? "";
 const THEMES: Record<string, Record<string, string>> = {
-  light: props(css.slice(0, darkStart)),
-  dark: props(css.slice(darkStart, css.indexOf("* {", darkStart))),
+  light: props(lightBlock),
+  dark: props(darkBlock),
 };
 
 function luminance(hex: string): number {
@@ -36,7 +40,7 @@ function luminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-export function ratio(a: string, b: string): number {
+function ratio(a: string, b: string): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [
     number,
     number,
@@ -55,7 +59,20 @@ const TEXT_PAIRS: Array<[string, string]> = [
   ["offline-text", "offline-bg"],
   ["bad-text", "bad-bg"],
   ["chip-text", "chip-bg"],
+  // Text that really sits on these backgrounds.
+  ["busy-text", "bg"],
+  ["bad-text", "bg"],
+  ["muted", "chip-bg"],
+  ["muted", "offline-bg"],
+  ["muted", "banner-bg"],
 ];
+
+test("both theme blocks were found and are complete", () => {
+  expect(Object.keys(THEMES.light as object).sort()).toEqual(
+    Object.keys(THEMES.dark as object).sort(),
+  );
+  expect(Object.keys(THEMES.light as object).length).toBeGreaterThan(20);
+});
 
 describe.each(Object.keys(THEMES))("%s theme", (name) => {
   const theme = THEMES[name] as Record<string, string>;

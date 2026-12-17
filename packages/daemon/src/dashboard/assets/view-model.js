@@ -198,7 +198,14 @@ export function statusPills({ online, activeJobs, maxJobs, models }) {
           kind: /** @type {const} */ ("busy"),
           text: `${activeJobs} of ${maxJobs} busy`,
         }
-      : { kind: /** @type {const} */ ("ok"), text: "idle" };
+      : {
+          kind: /** @type {const} */ ("ok"),
+          // The limit stays visible for an idle node too.
+          text:
+            maxJobs > 0
+              ? `idle · up to ${maxJobs} ${maxJobs === 1 ? "job" : "jobs"}`
+              : "idle",
+        };
   return [primary, ...modelProblems(models)];
 }
 
@@ -336,6 +343,35 @@ export function upgradeBanner(rows, target) {
   };
 }
 
+/**
+ * Runs each named render section on its own, so one that throws neither
+ * skips the others nor looks like a failed poll. Returns what failed.
+ * @param {Array<[string, () => void]>} sections
+ * @returns {Array<{name: string, message: string}>}
+ */
+export function renderIsolated(sections) {
+  /** @type {Array<{name: string, message: string}>} */
+  const failures = [];
+  for (const [name, run] of sections) {
+    try {
+      run();
+    } catch (error) {
+      failures.push({
+        name,
+        message: error instanceof Error ? error.message : "render failed",
+      });
+    }
+  }
+  return failures;
+}
+
+/** @param {Array<{name: string, message: string}>} failures */
+export function renderErrorText(failures) {
+  return `Page error: could not draw ${failures
+    .map((f) => `${f.name} (${f.message})`)
+    .join(", ")}. The daemon answered; this is a bug in the dashboard.`;
+}
+
 /** @param {string} status a job status */
 export function jobStatusKind(status) {
   switch (status) {
@@ -374,7 +410,8 @@ export function jobRows(jobs, nowMs) {
       status: job.status,
       statusNote: "",
       when: relativeTime(job.createdAt, nowMs),
-      whenTitle: `created ${relativeTime(job.createdAt, nowMs)} · started ${relativeTime(job.startedAt, nowMs)} · finished ${relativeTime(job.terminalAt, nowMs)}`,
+      // Visible text under the When cell, so no tooltip or mouse is needed.
+      timing: `started ${relativeTime(job.startedAt, nowMs)} · finished ${relativeTime(job.terminalAt, nowMs)}`,
       detail: job.errorCode ?? "",
     },
   }));
@@ -395,7 +432,7 @@ export function jobRows(jobs, nowMs) {
           ? "not checked yet"
           : `last seen ${relativeTime(job.lastStatusAt, nowMs)}`,
       when: relativeTime(job.recordedAt, nowMs),
-      whenTitle: `sent ${relativeTime(job.recordedAt, nowMs)}`,
+      timing: "",
       detail: job.appliedBranch ?? "",
     },
   }));
@@ -678,7 +715,7 @@ export const HELP = {
   fleet: {
     name: "The node's name. Its device ID (the pinned certificate fingerprint), address and enabled executors are in the tooltip on the name; this node shows its platform and ports under the name, a peer its address.",
     status:
-      "idle or 'N of M busy' = running jobs out of maxConcurrentJobs. offline = no hello answered: no known address, or the hello failed or timed out (asleep, wrong identity). A model pill means a catalog entry failed its startup check: unreachable = no endpoint or the probe failed; not served = the server answered but does not list it.",
+      "idle (with the node's job limit) or 'N of M busy' = running jobs out of maxConcurrentJobs. offline = no hello answered: no known address, or the hello failed or timed out (asleep, wrong identity). A model pill means a catalog entry failed its startup check: unreachable = no endpoint or the probe failed; not served = the server answered but does not list it.",
     models:
       "The node's model catalog in its own order, advertised so peers can delegate jobs that name a model. Checked once at daemon startup; restart the daemon to re-check.",
     version:

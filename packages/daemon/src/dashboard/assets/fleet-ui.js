@@ -8,6 +8,7 @@ import {
   createTable,
   el,
   keyedList,
+  markRow,
   setAttr,
   setClass,
   setText,
@@ -125,7 +126,11 @@ export function createNodeRow(handlers) {
   const versionCell = el("td", undefined, "cell-version");
   versionCell.dataset.label = "Version";
   const version = el("span", "", "version");
-  const arrow = el("span", "", "upgrade-arrow");
+  const arrow = el("span", undefined, "upgrade-arrow");
+  // Visually hidden words tell a screen reader what the arrow means.
+  const arrowWords = el("span", "upgrade available to ", "sr-only");
+  const arrowText = el("span", "");
+  arrow.append(arrowWords, arrowText);
   const warn = el("span", "", "version-warn");
   const release = el("span", "", "release muted");
   versionCell.append(version, arrow, warn, release);
@@ -138,6 +143,7 @@ export function createNodeRow(handlers) {
   actionCell.append(upgrade);
 
   tr.append(nameCell, statusCell, modelsCell, versionCell, actionCell);
+  markRow(tr);
 
   return {
     el: tr,
@@ -178,6 +184,8 @@ export function createNodeRow(handlers) {
       const nextChips = JSON.stringify([row.online, view]);
       if (nextChips !== chipsKey) {
         chipsKey = nextChips;
+        // A rebuild must not drop keyboard focus from the expand control.
+        const hadFocus = modelsCell.contains(document.activeElement);
         if (!row.online || row.models.length === 0) {
           toggle = undefined;
           modelsCell.replaceChildren(
@@ -192,19 +200,15 @@ export function createNodeRow(handlers) {
           toggle = built.toggle;
           modelsCell.replaceChildren(built.wrap);
         }
+        if (hadFocus) {
+          toggle?.focus();
+        }
       }
 
       const parts = versionParts(row);
       setText(version, parts.version);
-      setText(arrow, parts.target !== undefined ? `→ ${parts.target}` : "");
+      setText(arrowText, parts.target !== undefined ? `→ ${parts.target}` : "");
       arrow.hidden = parts.target === undefined;
-      setAttr(
-        arrow,
-        "aria-label",
-        parts.target !== undefined
-          ? `upgrade available to ${parts.target}`
-          : "",
-      );
       setText(warn, parts.warn ?? "");
       warn.hidden = parts.warn === undefined;
       setText(release, row.release);
@@ -229,6 +233,13 @@ export function createNodeRow(handlers) {
  */
 export function createFleetTable(container, handlers) {
   const table = createTable(container, "fleet", "Actions");
+  const hint = el(
+    "p",
+    "No paired nodes yet. Pair one with `homefleet pair begin` / `pair connect`.",
+    "muted",
+  );
+  hint.hidden = true;
+  container.append(hint);
   const expanded = new Set();
   /** @type {any[]} */
   let lastRows = [];
@@ -249,6 +260,16 @@ export function createFleetTable(container, handlers) {
   function render(rows) {
     lastRows = rows;
     table.setEmpty(undefined);
+    // Only this node: say how to add the first peer.
+    hint.hidden = rows.some((row) => !row.isSelf);
+    // An expanded flag only means something while the node has more models
+    // than fit; drop it otherwise so a node that later gains models does not
+    // come back expanded.
+    for (const row of rows) {
+      if (!modelChips(row.models, true).canExpand) {
+        expanded.delete(row.key);
+      }
+    }
     list.sync(rows, (row) => [expanded.has(row.key)]);
     // A peer that was unpaired should not keep an expanded flag forever.
     for (const key of expanded) {

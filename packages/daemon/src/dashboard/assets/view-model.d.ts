@@ -85,6 +85,12 @@ export function upgradeBanner(
   rows: Array<{ upgrade: { eligible: boolean; why: string } }>,
   target: string | undefined,
 ): { target: string; eligible: number; total: number; text: string } | null;
+export function renderIsolated(
+  sections: Array<[string, () => void]>,
+): Array<{ name: string; message: string }>;
+export function renderErrorText(
+  failures: Array<{ name: string; message: string }>,
+): string;
 export function jobStatusKind(status: string): PillKind;
 export interface JobRow {
   key: string;
@@ -97,7 +103,8 @@ export interface JobRow {
   /** For out jobs: "last seen 2m ago" / "not checked yet"; "" for in jobs. */
   statusNote: string;
   when: string;
-  whenTitle: string;
+  /** In jobs: "started 1m ago · finished 1s ago"; "" for out jobs. */
+  timing: string;
   detail: string;
 }
 export function jobRows(jobs: ControlJobs, nowMs: number): JobRow[];

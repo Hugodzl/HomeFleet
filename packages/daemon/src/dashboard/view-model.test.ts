@@ -20,6 +20,8 @@ import {
   progressTitle,
   relativeTime,
   reloadDecision,
+  renderErrorText,
+  renderIsolated,
   restartBannerState,
   rolloutSteps,
   selfUpgrade,
@@ -194,7 +196,9 @@ describe("statusPills", () => {
   ) => statusPills({ online, activeJobs, maxJobs: 2, models });
 
   test("idle, busy ('N of M busy') and offline all carry text", () => {
-    expect(pills(true, 0)).toEqual([{ kind: "ok", text: "idle" }]);
+    expect(pills(true, 0)).toEqual([
+      { kind: "ok", text: "idle · up to 2 jobs" },
+    ]);
     expect(pills(true, 1)).toEqual([{ kind: "busy", text: "1 of 2 busy" }]);
     expect(pills(true, 2)).toEqual([{ kind: "busy", text: "2 of 2 busy" }]);
     expect(pills(false, 0)).toEqual([{ kind: "offline", text: "offline" }]);
@@ -210,7 +214,7 @@ describe("statusPills", () => {
         {},
       ]),
     ).toEqual([
-      { kind: "ok", text: "idle" },
+      { kind: "ok", text: "idle · up to 2 jobs" },
       { kind: "warn", text: "2 models unreachable" },
       { kind: "warn", text: "1 model not served" },
     ]);
@@ -458,6 +462,7 @@ describe("jobRows", () => {
       peer: "tower",
       status: "running",
       statusNote: "",
+      timing: "started 4s ago · finished —",
       when: "5s ago",
       detail: "",
     });
@@ -466,7 +471,7 @@ describe("jobRows", () => {
       status: "failed",
       detail: "INTERNAL",
       when: "2m ago",
-      whenTitle: "created 2m ago · started 1m ago · finished 1s ago",
+      timing: "started 1m ago · finished 1s ago",
     });
   });
 
@@ -1031,5 +1036,56 @@ describe("tooltips", () => {
         expect(text).not.toMatch(/[\n<>]/);
       }
     }
+  });
+});
+
+describe("renderIsolated", () => {
+  test("a section that throws is reported and the others still run", () => {
+    const ran: string[] = [];
+    const failures = renderIsolated([
+      [
+        "fleet",
+        () => {
+          ran.push("fleet");
+          throw new Error("boom");
+        },
+      ],
+      [
+        "jobs",
+        () => {
+          ran.push("jobs");
+        },
+      ],
+      [
+        "summary",
+        () => {
+          ran.push("summary");
+          throw "not an error";
+        },
+      ],
+    ]);
+    expect(ran).toEqual(["fleet", "jobs", "summary"]);
+    expect(failures).toEqual([
+      { name: "fleet", message: "boom" },
+      { name: "summary", message: "render failed" },
+    ]);
+  });
+
+  test("no failures: empty; the text calls it a page error, not an outage", () => {
+    expect(renderIsolated([["a", () => undefined]])).toEqual([]);
+    const text = renderErrorText([{ name: "fleet", message: "boom" }]);
+    expect(text).toContain("fleet (boom)");
+    expect(text).not.toMatch(/unreachable/i);
+  });
+});
+
+describe("idle nodes keep their job limit visible", () => {
+  test("idle pill names the limit; no limit known means plain idle", () => {
+    expect(
+      statusPills({ online: true, activeJobs: 0, maxJobs: 1, models: [] }),
+    ).toEqual([{ kind: "ok", text: "idle · up to 1 job" }]);
+    expect(
+      statusPills({ online: true, activeJobs: 0, maxJobs: 0, models: [] }),
+    ).toEqual([{ kind: "ok", text: "idle" }]);
   });
 });

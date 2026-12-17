@@ -67,10 +67,25 @@ test("client JS contains no HTML/eval sinks and no unexpected request method", a
 
 const ALLOWED_POST_PATHS = ["/control/upgrade/prepare", "/control/upgrade"];
 
+/**
+ * The source with comments, string/template literals and import statements
+ * blanked out, so identifier checks only see code.
+ */
+function stripNonCode(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1")
+    .replace(/import\s*\{[^}]*\}\s*from\s*"[^"]*";?/g, "")
+    .replace(
+      /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g,
+      '""',
+    );
+}
+
 /** Everything wrong with a client source's fetch/POST discipline (empty = ok). */
 function fetchViolations(source: string): string[] {
   const problems: string[] = [];
-  const calls = source.split(/\bfetch\(/).slice(1);
+  const calls = source.split(/\bfetch\s*\(/).slice(1);
   let posts = 0;
   for (const part of calls) {
     // This call's options object, up to its closing `});`.
@@ -90,8 +105,8 @@ function fetchViolations(source: string): string[] {
   }
   // Every `postJson(` is the definition (1) or a call whose first argument is
   // a double-quoted literal naming an allowed route.
-  const mentions = (source.match(/\bpostJson\(/g) ?? []).length;
-  const literal = [...source.matchAll(/\bpostJson\(\s*"([^"]+)"/g)].map(
+  const mentions = (source.match(/\bpostJson\s*\(/g) ?? []).length;
+  const literal = [...source.matchAll(/\bpostJson\s*\(\s*"([^"]+)"/g)].map(
     (m) => m[1] as string,
   );
   if (mentions !== literal.length + 1) {
@@ -101,6 +116,15 @@ function fetchViolations(source: string): string[] {
     if (!ALLOWED_POST_PATHS.includes(p)) {
       problems.push(`postJson to disallowed path ${p}`);
     }
+  }
+  // `const f = fetch` / `const p = postJson; p(x)`: any use of the names
+  // that is not a direct call (import lines and comments/strings aside).
+  const code = stripNonCode(source);
+  if (/\bfetch\b(?!\s*\()/.test(code)) {
+    problems.push("bare fetch identifier (not a direct call)");
+  }
+  if (/\bpostJson\b(?!\s*\()/.test(code)) {
+    problems.push("bare postJson identifier (not a direct call)");
   }
   if (literal.length === 0) {
     problems.push("no postJson callers found");
@@ -150,6 +174,36 @@ fetch(p, { method: verb, cache: "no-store" });`),
     fetchViolations(`${good}
 fetch(p, { method: 'POST', cache: "x" });`),
   ).toContain("fetch without a literal double-quoted GET/POST method");
+  // Bypass shapes the first version of this scan missed.
+  expect(
+    fetchViolations(`${good}
+postJson ("/control/pair", {});`),
+  ).toContain("postJson to disallowed path /control/pair");
+  expect(
+    fetchViolations(`${good}
+const p = postJson;
+p(x);`),
+  ).toContain("bare postJson identifier (not a direct call)");
+  expect(
+    fetchViolations(`${good}
+const f = fetch;
+f(p, { method: "DELETE" });`),
+  ).toContain("bare fetch identifier (not a direct call)");
+  expect(
+    fetchViolations(`${good}
+fetch (p, { method: verb, cache: "x" });`),
+  ).toContain("fetch without a literal double-quoted GET/POST method");
+  expect(
+    fetchViolations(`${good}
+await fetch (p, { method: "POST", headers: {} });`),
+  ).toContain("POST fetch without the token header");
+  // Names inside comments, strings and import lines are not code.
+  expect(
+    fetchViolations(`import { getJson, postJson } from "./api.js";
+// we fetch data; postJson is the one POST helper
+${good}
+const label = "fetch";`),
+  ).toEqual([]);
   expect(
     FORBIDDEN_JS.some((re) => re.test(`fetch(p, { method: 'POST' });`)),
   ).toBe(true);

@@ -110,22 +110,30 @@ export function keyedList(parent, create) {
  */
 export function createTable(container, scope, extraHeader) {
   const table = el("table", undefined, `data ${scope}`);
+  // Explicit roles: the narrow-screen CSS changes display, which makes some
+  // screen readers drop native table semantics.
+  table.setAttribute("role", "table");
   const head = el("tr");
+  head.setAttribute("role", "row");
   for (const [key, header] of COLUMNS[scope] ?? []) {
     const th = el("th", header);
     th.scope = "col";
+    th.setAttribute("role", "columnheader");
     th.title = helpText(`${scope}.${key}`);
     head.append(th);
   }
   if (extraHeader !== undefined) {
     const th = el("th");
     th.scope = "col";
+    th.setAttribute("role", "columnheader");
     th.append(el("span", extraHeader, "sr-only"));
     head.append(th);
   }
   const thead = el("thead");
   thead.append(head);
   const tbody = el("tbody");
+  thead.setAttribute("role", "rowgroup");
+  tbody.setAttribute("role", "rowgroup");
   table.append(thead, tbody);
   const empty = el("p", "", "muted");
   container.replaceChildren(table, empty);
@@ -139,4 +147,12 @@ export function createTable(container, scope, extraHeader) {
       setText(empty, text ?? "");
     },
   };
+}
+
+/** Gives a row and its cells explicit table roles (see createTable). */
+export function markRow(tr) {
+  tr.setAttribute("role", "row");
+  for (const cell of tr.children) {
+    cell.setAttribute("role", "cell");
+  }
 }

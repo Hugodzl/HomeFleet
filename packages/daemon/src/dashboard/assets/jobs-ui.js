@@ -6,6 +6,7 @@ import {
   createTable,
   el,
   keyedList,
+  markRow,
   setAttr,
   setClass,
   setText,
@@ -31,6 +32,9 @@ function createJobRow() {
   const note = el("span", "", "status-note muted");
   statusCell.append(status, note);
   const whenCell = cell("When", "cell-when");
+  const when = el("span", "", "when");
+  const timing = el("span", "", "timing muted");
+  whenCell.append(when, timing);
   const detailCell = cell("Detail", "cell-detail");
   tr.append(
     dirCell,
@@ -42,6 +46,7 @@ function createJobRow() {
     whenCell,
     detailCell,
   );
+  markRow(tr);
   return {
     el: tr,
     /** @param {import("./view-model.js").JobRow} row */
@@ -63,8 +68,9 @@ function createJobRow() {
       setClass(status, `pill pill-${jobStatusKind(row.status)}`);
       setText(note, row.statusNote);
       note.hidden = row.statusNote === "";
-      setText(whenCell, row.when);
-      setAttr(whenCell, "title", row.whenTitle);
+      setText(when, row.when);
+      setText(timing, row.timing);
+      timing.hidden = row.timing === "";
       setText(detailCell, row.detail);
     },
   };

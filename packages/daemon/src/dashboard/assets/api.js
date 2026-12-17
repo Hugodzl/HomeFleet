@@ -4,10 +4,24 @@
  * /control/upgrade, and it always sends the per-boot token from the page
  * meta. Both rules are enforced by ../assets.scan.test.ts.
  */
-export const token =
-  document
-    .querySelector('meta[name="homefleet-control-token"]')
-    ?.getAttribute("content") ?? "";
+/** The only routes the page may POST to. */
+const POST_PATHS = ["/control/upgrade/prepare", "/control/upgrade"];
+
+/** Throws unless `path` is one of the two upgrade routes. */
+export function assertPostPath(path) {
+  if (!POST_PATHS.includes(path)) {
+    throw new Error(`refusing to POST to ${path}`);
+  }
+}
+
+/** The per-boot token from the page meta (read when needed, not at import). */
+function readToken() {
+  return (
+    document
+      .querySelector('meta[name="homefleet-control-token"]')
+      ?.getAttribute("content") ?? ""
+  );
+}
 
 export async function getJson(path) {
   const response = await fetch(path, {
@@ -26,11 +40,12 @@ export async function getJson(path) {
 
 /** The only mutating call. Rejects with an Error carrying status and code. */
 export async function postJson(path, body) {
+  assertPostPath(path);
   const response = await fetch(path, {
     method: "POST",
     headers: {
       "x-homefleet-control": "1",
-      "x-homefleet-control-token": token,
+      "x-homefleet-control-token": readToken(),
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
