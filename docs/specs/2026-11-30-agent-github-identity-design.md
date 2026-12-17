@@ -365,7 +365,7 @@ those.
 7. **Hugo:**
    - Remove the Hugodzl credentials from `gh` and Credential Manager on the
      laptop.
-   - Repeat steps 2–3 and 7 on the tower, so Claude sessions there can push
+   - Repeat steps 2 and 3, and the credential removal above, on the tower, so Claude sessions there can push
      as the App too.
 8. **The first release under the App:** the next patch or rc confirms that
    tagging and Hugo's `sign` approval still work.
