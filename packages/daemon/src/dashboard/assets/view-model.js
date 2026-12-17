@@ -311,6 +311,14 @@ export function progressRows(rollout) {
       state: rollout.self.state,
       reason: rollout.self.reason ?? "",
     },
+    // Known peers left out of the rollout, with why (absent on older records).
+    ...(Array.isArray(rollout.skipped) ? rollout.skipped : []).map(
+      (/** @type {any} */ p) => ({
+        name: p.name,
+        state: "skipped",
+        reason: p.reason ?? "",
+      }),
+    ),
   ];
 }
 

@@ -1590,6 +1590,62 @@ describe("fleet upgrade", () => {
     expect(await runCli(["fleet", "upgrade"], h.deps)).toBe(0);
     expect(h.stdoutLines).toEqual(["Everything is already on 0.5.2."]);
   });
+
+  test("names each skipped peer and why, before the plan", async () => {
+    const h = harness(
+      fakeControlClient({
+        upgrade: async () => ({
+          ...rollout([], { state: "skipped" }, "done"),
+          skipped: [
+            {
+              deviceId: PEER_A,
+              name: "laptop",
+              code: "unreachable",
+              reason: "unreachable",
+            },
+            {
+              deviceId: PEER_B,
+              name: "nuc",
+              code: "already-on-release",
+              reason: "already on 0.5.2 (abcdef012345)",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(await runCli(["fleet", "upgrade"], h.deps)).toBe(0);
+    expect(h.stdoutLines).toEqual([
+      "Skipping laptop: unreachable.",
+      "Skipping nuc: already on 0.5.2 (abcdef012345).",
+      "Everything is already on 0.5.2.",
+    ]);
+  });
+
+  test("skipped peers and a rollout to this node only", async () => {
+    const h = harness(
+      fakeControlClient({
+        upgrade: async () => ({
+          ...rollout([], { state: "pending" }, "running"),
+          skipped: [
+            {
+              deviceId: PEER_A,
+              name: "laptop",
+              code: "unreachable",
+              reason: "unreachable",
+            },
+          ],
+        }),
+        upgrades: async () => ({
+          ...rollout([], { state: "restarting" }),
+        }),
+      }),
+    );
+    await runCli(["fleet", "upgrade"], h.deps);
+    expect(h.stdoutLines.slice(0, 2)).toEqual([
+      "Skipping laptop: unreachable.",
+      "Rolling out 0.5.2 to this node only.",
+    ]);
+  });
 });
 
 describe("control token on upgrade (v0.6.0)", () => {

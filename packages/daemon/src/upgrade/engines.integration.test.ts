@@ -277,3 +277,40 @@ test("homefleet upgrade on an old Node: refused with the range and the running N
   expect((error as Error).message).toContain(OLD_NODE);
   expect(a.spawned).toEqual([]);
 });
+
+test("fleet upgrade names the peers it skips: one already on the target, one unreachable", async () => {
+  const { origin } = await release();
+  const a = await startNode("requester", "22.12.0", origin);
+  const current = await startNode("current", "22.12.0", origin, {
+    version: TO,
+  });
+  const down = await startNode("down", "22.12.0", origin);
+  for (const p of [current, down]) {
+    await h.pair(a.daemon, p.daemon);
+    await seed(a, p);
+    await seed(p, a);
+  }
+  await down.daemon.stop();
+
+  const started = await controlOf(a).upgrade({
+    targets: "fleet",
+    version: TO,
+  });
+  const rollout = started as RolloutStatus;
+  expect(rollout.peers).toEqual([]);
+  expect(rollout.skipped).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        deviceId: current.deviceId,
+        code: "already-on-release",
+        reason: expect.stringContaining(`already on ${TO}`),
+      }),
+      expect.objectContaining({
+        deviceId: down.deviceId,
+        code: "unreachable",
+        reason: "unreachable",
+      }),
+    ]),
+  );
+  expect(rollout.skipped).toHaveLength(2);
+}, 60_000);
