@@ -12,9 +12,15 @@
  * the only POSTs are the two token-bearing upgrade routes) is enforced
  * separately by assets.scan.test.ts.
  */
+import apiJs from "./assets/api.js?raw";
 import appCss from "./assets/app.css?raw";
 import appJs from "./assets/app.js?raw";
+import domJs from "./assets/dom.js?raw";
+import fleetUiJs from "./assets/fleet-ui.js?raw";
 import indexHtml from "./assets/index.html?raw";
+import jobsUiJs from "./assets/jobs-ui.js?raw";
+import rolloutUiJs from "./assets/rollout-ui.js?raw";
+import upgradeUiJs from "./assets/upgrade-ui.js?raw";
 import viewModelJs from "./assets/view-model.js?raw";
 
 export interface StaticAsset {
@@ -51,6 +57,30 @@ const ASSETS: ReadonlyMap<string, StaticAsset> = new Map([
   [
     "/dashboard/view-model.js",
     { body: viewModelJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/api.js",
+    { body: apiJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/dom.js",
+    { body: domJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/fleet-ui.js",
+    { body: fleetUiJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/jobs-ui.js",
+    { body: jobsUiJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/rollout-ui.js",
+    { body: rolloutUiJs, contentType: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/dashboard/upgrade-ui.js",
+    { body: upgradeUiJs, contentType: "text/javascript; charset=utf-8" },
   ],
   [
     "/dashboard/app.css",

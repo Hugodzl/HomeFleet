@@ -46,7 +46,15 @@ const FORBIDDEN_JS: RegExp[] = [
 
 test("client JS contains no HTML/eval sinks and no unexpected request method", async () => {
   const sources = await assetSources(".js");
-  expect(sources.map(([n]) => n).sort()).toEqual(["app.js", "view-model.js"]);
+  // Every .js in the assets dir is scanned, so a new module cannot slip past.
+  expect(sources.map(([n]) => n)).toEqual(
+    expect.arrayContaining([
+      "app.js",
+      "api.js",
+      "upgrade-ui.js",
+      "view-model.js",
+    ]),
+  );
   for (const [name, source] of sources) {
     for (const pattern of FORBIDDEN_JS) {
       expect({ name, hit: pattern.test(source) }).toEqual({
@@ -101,8 +109,18 @@ function fetchViolations(source: string): string[] {
 }
 
 test("every fetch names its method; the only POSTs are the two upgrade routes, with the token", async () => {
-  const source = await readFile(path.join(assetsDir, "app.js"), "utf8");
-  expect(fetchViolations(source)).toEqual([]);
+  // One POST call site across ALL modules: scan them as one source.
+  const sources = await assetSources(".js");
+  expect(
+    fetchViolations(sources.map(([, source]) => source).join("\n")),
+  ).toEqual([]);
+  // Network access lives in api.js alone.
+  for (const [name, source] of sources) {
+    expect({ name, hit: /\bfetch\s*\(/.test(source) }).toEqual({
+      name,
+      hit: name === "api.js",
+    });
+  }
 });
 
 test("the fetch scan flags bypass attempts", () => {
@@ -139,9 +157,35 @@ fetch(p, { method: 'POST', cache: "x" });`),
   expect(FORBIDDEN_JS.some((re) => re.test(`{ method: "POST" }`))).toBe(false);
 });
 
-test("app.js never embeds a 64-hex literal (the token comes from the page meta)", async () => {
-  const source = await readFile(path.join(assetsDir, "app.js"), "utf8");
-  expect(source).not.toMatch(/[0-9a-f]{64}/i);
+test("no module embeds a 64-hex literal (the token comes from the page meta)", async () => {
+  for (const [name, source] of await assetSources(".js")) {
+    expect({ name, hit: /[0-9a-f]{64}/i.test(source) }).toEqual({
+      name,
+      hit: false,
+    });
+  }
+});
+
+test("every module the page imports is served, and nothing else is imported", async () => {
+  const served = new Set(
+    (await assetSources(".js")).map(([name]) => `./${name}`),
+  );
+  for (const [name, source] of await assetSources(".js")) {
+    for (const match of source.matchAll(/from "([^"]+)"/g)) {
+      expect({
+        name,
+        import: match[1],
+        ok: served.has(match[1] as string),
+      }).toEqual({ name, import: match[1], ok: true });
+    }
+  }
+});
+
+test("the stylesheet has no remote url() and no @import (CSP: self only)", async () => {
+  const css = (await assetSources(".css"))
+    .map(([, source]) => source)
+    .join("\n");
+  expect(css).not.toMatch(/url\(|@import/);
 });
 
 test("index.html has no inline script, inline handlers, or inline styles", async () => {

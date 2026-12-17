@@ -4,6 +4,8 @@
 - **Status:** implemented (v0.4). **Amended in v0.6.0:** the page is no longer
   strictly read-only. It can start an upgrade through two token-guarded POSTs;
   see [Amendment: upgrade from the dashboard](#amendment-upgrade-from-the-dashboard-v060).
+  **Redesigned in v0.8.3:** see [Amendment: the v0.8.3 redesign](#amendment-the-v083-redesign);
+  where it differs, the page described under "What the page shows" is the old one.
   Everything below describes the v0.4 design; the amendment says what changed.
 - **Roadmap slot:** third step of the
   [approved sequencing](2026-07-12-backlog-structuring.md#approved-sequencing)
@@ -301,3 +303,63 @@ the badge appears on the very next poll.
   in the page, writes the file, and refuses the POST without it.
 - **Rig check (after publishing):** push v0.6.1 from the dashboard, including
   this node's own restart and the page reload; record in the devlog.
+
+## Amendment: the v0.8.3 redesign
+
+A visual and structural cleanup; no new route, no new mutation and no
+daemon change. The CSP, the textContent-only rule and the one-POST-call-site
+rule are unchanged.
+
+**Layout** (top to bottom): a top bar (name, fleet summary of nodes online /
+offline and jobs running, Check for updates, Refresh); the upgrade banner,
+shown only when some node can take the available release ("v0.8.2 available,
+2 of 3 nodes can take it (1 offline)") and carrying **Upgrade all**; the
+rollout stepper while a rollout runs, or as "Last rollout"; the fleet table;
+the jobs table.
+
+- **Fleet table.** One row per node, this node first, all through one row
+  component (`createNodeRow` in `fleet-ui.js`). Columns: node (name, "this
+  node" tag, a muted detail line, the device ID in the tooltip), status,
+  models, version, and an action cell with the per-node **Upgrade** (or
+  **Upgrade this node**). Status is a pill with text: `idle`, `N of M busy`,
+  `offline`, plus a warn pill per model-catalog problem (`1 model
+  unreachable`, `1 model not served`). The version cell has three separate
+  elements: the version, the upgrade arrow, and the `differs from ours`
+  warning (the arrow wins when the node can take the upgrade).
+- **Model chips.** The first three in the node's catalog order, then a
+  `+N more` button that expands the row to every chip with its full name and
+  an `N models · show fewer` line. Collapsed chips truncate with CSS;
+  expanded chips wrap, since touch screens have no tooltips. A non-ok catalog
+  status is written on its chip.
+- **Rollout stepper.** Numbered steps in push order with this node last
+  ("goes last"), each with its state as a pill and any reason; peers a
+  rollout skipped are listed under it with their reasons.
+- **Jobs.** Worker and delegated jobs in one table, newest first, with an
+  in/out column. An out job keeps its "last seen" nuance as a label next to
+  the status (`last seen 2m ago`, or `not checked yet`).
+- **Themes.** Colours are custom properties on `:root`: a light block
+  (default, "cool white") and a dark block under `prefers-color-scheme`
+  ("skin 1"). Components read only the properties. `theme.contrast.test.ts`
+  holds every text pair to WCAG AA (4.5:1) and the focus ring and control
+  border to 3:1.
+- **Narrow screens.** Under 640 px each row stacks into a labelled block, so
+  the page never scrolls sideways.
+
+**Code structure.** `app.js` is the entry point (poll loop and wiring);
+`api.js` holds the only network calls; `dom.js` the helpers; `fleet-ui.js`,
+`jobs-ui.js`, `rollout-ui.js` render; `upgrade-ui.js` owns the dialog,
+progress polling, the restart banner and the reload. `view-model.js` stays the
+pure logic. The scan test now reads every `.js` in the assets directory and
+treats them as one source: one POST call site (in `api.js`), only the two
+upgrade routes, no module outside `api.js` may call `fetch`, no HTML sinks.
+
+**Patch in place.** A poll no longer replaces children wholesale. Rows are
+keyed and keep their elements; only changed text is written and the chips are
+rebuilt only when what they show changed, so focus on a row's buttons and
+text selection survive the 3 s refresh. A section is skipped while a text
+field inside it has focus (`hasFocusedFormControl`), so a form added inside a
+row later is not wiped mid-edit. There is no such form today.
+
+**Not in this release.** No node detail pages, no routing and no new
+endpoints. The row component and the per-row data (`fleetRows`) are shaped so
+a detail page could reuse them; nothing else is built toward it.

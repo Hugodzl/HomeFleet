@@ -246,9 +246,9 @@ and making reuse visible in the job result so it's never silent.
 
 ### Dashboard upgrade UI: follow-ups from the v0.6.0 final review
 
-- Split the dashboard's `app.js` (527 lines): move the dialog/progress wiring
-  to `upgrade-ui.js`, and make `assets.scan.test.ts` iterate every `.js` in
-  the assets dir.
+- (Done in v0.8.3: `app.js` is split, with the dialog and progress wiring in
+  `upgrade-ui.js`, and `assets.scan.test.ts` scans every `.js` in the assets
+  dir.)
 - (Done in v0.6.1: a finished rollout is titled "Last rollout"; start errors
   are titled "Upgrade failed".)
 - The dialog should prepare `{version: status.availableUpgrade}`, so the badge

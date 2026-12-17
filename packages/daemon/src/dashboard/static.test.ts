@@ -52,7 +52,23 @@ test("the page's script, view model and stylesheet are served with exact types",
   expect(lookupStaticAsset("/dashboard/app.js")?.body).toContain(
     "/control/jobs",
   );
-  expect(lookupStaticAsset("/dashboard/app.js")?.body).toContain(
+  expect(lookupStaticAsset("/dashboard/upgrade-ui.js")?.body).toContain(
     "/control/upgrade/prepare",
   );
+});
+
+test("every dashboard module the page imports is embedded and served as JS", () => {
+  for (const name of [
+    "api",
+    "dom",
+    "fleet-ui",
+    "jobs-ui",
+    "rollout-ui",
+    "upgrade-ui",
+    "view-model",
+  ]) {
+    expect(lookupStaticAsset(`/dashboard/${name}.js`)?.contentType).toBe(
+      "text/javascript; charset=utf-8",
+    );
+  }
 });
