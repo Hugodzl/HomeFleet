@@ -70,6 +70,22 @@ export interface PeerRolloutStatus {
   reason?: string;
 }
 
+/** Why a known peer was left out of a rollout without being pushed to. */
+export type SkipCode =
+  | "unreachable"
+  | "already-on-release"
+  | "version-unknown"
+  | "not-in-directory";
+
+export interface SkippedPeer {
+  deviceId: string;
+  name: string;
+  from?: string;
+  code: SkipCode;
+  /** Human text, e.g. "unreachable" or "already on 0.8.1 (abcdef123456)". */
+  reason: string;
+}
+
 export interface RolloutStatus {
   id: string;
   target: string;
@@ -78,6 +94,11 @@ export interface RolloutStatus {
   startedAt: string;
   state: "running" | "stopped" | "done";
   peers: PeerRolloutStatus[];
+  /**
+   * Known peers left out, with why. Optional and additive: absent from a
+   * record written by an older daemon (and then read as "none recorded").
+   */
+  skipped?: SkippedPeer[];
   self: {
     /** succeeded / rolled-back / failed only appear once restored after the restart. */
     state:
@@ -277,7 +298,12 @@ export class FleetRollout {
     const candidateSha256 =
       input.candidate === true ? input.prepared.sha256 : undefined;
     const entries = await this.peers.list();
-    const selected = this.select(entries, target, candidateSha256, input.nodes);
+    const { selected, skipped } = this.select(
+      entries,
+      target,
+      candidateSha256,
+      input.nodes,
+    );
 
     const status: RolloutStatus = {
       id: randomUUID(),
@@ -297,6 +323,7 @@ export class FleetRollout {
           ...(unreachable ? { reason: "no known address for this node" } : {}),
         } satisfies PeerRolloutStatus;
       }),
+      ...(skipped.length > 0 ? { skipped } : {}),
       self: {
         state:
           input.includeSelf !== false &&
@@ -366,25 +393,54 @@ export class FleetRollout {
     target: string,
     candidateSha256: string | undefined,
     nodes: string[] | undefined,
-  ): NodeDirectoryEntry[] {
+  ): { selected: NodeDirectoryEntry[]; skipped: SkippedPeer[] } {
     if (nodes !== undefined) {
-      return entries.filter((e) => nodes.includes(e.deviceId));
+      // Explicit: every named node is pushed to (and says why it failed). Only
+      // a name the directory doesn't know can be left out.
+      const known = new Set(entries.map((e) => e.deviceId));
+      return {
+        selected: entries.filter((e) => nodes.includes(e.deviceId)),
+        skipped: nodes
+          .filter((id) => !known.has(id))
+          .map((id) => ({
+            deviceId: id,
+            name: id,
+            code: "not-in-directory" as const,
+            reason: "not in this node's directory",
+          })),
+      };
     }
-    return entries.filter((e) => {
+    const selected: NodeDirectoryEntry[] = [];
+    const skipped: SkippedPeer[] = [];
+    for (const e of entries) {
       const version = e.nodeInfo?.daemonVersion;
-      return (
-        e.reachable &&
-        version !== undefined &&
-        isSemver(version) &&
-        compareSemver(version, target) <= 0 &&
-        !isOnRelease(
-          version,
-          e.nodeInfo?.releaseSha256,
-          target,
-          candidateSha256,
-        )
-      );
-    });
+      const skip = (code: SkipCode, reason: string): void => {
+        skipped.push({
+          deviceId: e.deviceId,
+          name: e.name,
+          ...(version !== undefined ? { from: version } : {}),
+          code,
+          reason,
+        });
+      };
+      if (!e.reachable) {
+        skip("unreachable", "unreachable");
+      } else if (version === undefined || !isSemver(version)) {
+        skip("version-unknown", "version unknown");
+      } else if (
+        compareSemver(version, target) > 0 ||
+        isOnRelease(version, e.nodeInfo?.releaseSha256, target, candidateSha256)
+      ) {
+        const sha = e.nodeInfo?.releaseSha256;
+        skip(
+          "already-on-release",
+          `already on ${version}${sha !== undefined ? ` (${sha.slice(0, 12)})` : ""}`,
+        );
+      } else {
+        selected.push(e);
+      }
+    }
+    return { selected, skipped };
   }
 
   private async run(

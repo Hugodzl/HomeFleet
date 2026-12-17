@@ -243,6 +243,14 @@ peer.
   "restarting" | "succeeded" | "rolled-back" | "failed" | "refused",
   reason? }] }`. The state is held in memory and cleared on restart. The
   node's own `lastUpgrade` covers the time after a restart.
+- `skipped?` (v0.8.2) on the rollout status that `POST /control/upgrade`
+  (fleet) and `GET /control/upgrades` return: the known peers a fleet-wide
+  rollout left out, each `{ deviceId, name, from?, code, reason }`.
+  `code` is `unreachable`, `already-on-release`, `version-unknown`, or
+  `not-in-directory` (a `--nodes` name the directory doesn't know). `reason`
+  is the text the CLI prints ("Skipping laptop: unreachable.") and the
+  dashboard shows. Absent when nothing was skipped, and on records written
+  by older daemons; clients treat absent as none.
 - `GET /control/status` gains `availableUpgrade?`: the latest GitHub version,
   checked at most once every 6 hours and only while the dashboard is being
   polled (no background traffic otherwise).

@@ -364,6 +364,90 @@ describe("FleetRollout", () => {
     expect(h.calls).toEqual(["upgradeSelf"]);
   });
 
+  it("fleet-wide select names every skipped peer and why", async () => {
+    const sha = "abcdef0123456789".repeat(4);
+    const h = setup([
+      entry("go", "0.5.0"),
+      entry("down", "0.5.0", { reachable: false }),
+      entry("silent", "0.5.0", { nodeInfo: undefined }),
+      entry("garbled", "0.5.0", { nodeInfo: info("not-a-version") }),
+      entry("same", TARGET, {
+        nodeInfo: { daemonVersion: TARGET, releaseSha256: sha } as NodeInfo,
+      }),
+      entry("newer", "0.9.0"),
+    ]);
+    const s = await run(h);
+    expect(s.peers.map((p) => p.deviceId)).toEqual(["go"]);
+    expect(s.skipped).toEqual([
+      {
+        deviceId: "down",
+        name: "down",
+        from: "0.5.0",
+        code: "unreachable",
+        reason: "unreachable",
+      },
+      {
+        deviceId: "silent",
+        name: "silent",
+        code: "version-unknown",
+        reason: "version unknown",
+      },
+      {
+        deviceId: "garbled",
+        name: "garbled",
+        from: "not-a-version",
+        code: "version-unknown",
+        reason: "version unknown",
+      },
+      {
+        deviceId: "same",
+        name: "same",
+        from: TARGET,
+        code: "already-on-release",
+        reason: `already on ${TARGET} (${sha.slice(0, 12)})`,
+      },
+      {
+        deviceId: "newer",
+        name: "newer",
+        from: "0.9.0",
+        code: "already-on-release",
+        reason: "already on 0.9.0",
+      },
+    ]);
+  });
+
+  it("no skipped field when nothing is skipped", async () => {
+    const s = await run(setup([entry("p1", "0.5.0")]));
+    expect(s).not.toHaveProperty("skipped");
+  });
+
+  it("--nodes pushes to every named peer; only an unknown node is skipped, with why", async () => {
+    const h = setup([entry("p1", TARGET), entry("p2", "0.5.0")]);
+    h.pushErrors.set(
+      "p1",
+      new HfpRequestError(
+        422,
+        {
+          code: "UPGRADE_REJECTED",
+          message: "already running these bytes",
+          details: { reason: "same-release" },
+        },
+        "rejected",
+      ),
+    );
+    const s = await run(h, { nodes: ["p1", "ghost"] });
+    expect(s.peers.map((p) => p.deviceId)).toEqual(["p1"]);
+    expect(s.peers[0]?.reason).toBe("already running these bytes");
+    expect(s.skipped).toEqual([
+      {
+        deviceId: "ghost",
+        name: "ghost",
+        code: "not-in-directory",
+        reason: "not in this node's directory",
+      },
+    ]);
+  });
+
   it("self already current -> skipped, state done", async () => {
     const h = setup([entry("p1", "0.5.0")], { currentVersion: TARGET });
     const s = await run(h);

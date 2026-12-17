@@ -1099,6 +1099,12 @@ async function runFleetUpgrade(args: string[], deps: CliDeps): Promise<number> {
     }
 
     const target = rollout.target;
+    // Known peers the rollout leaves out, and why (older daemons send none).
+    for (const skipped of Array.isArray(rollout.skipped)
+      ? rollout.skipped
+      : []) {
+      deps.stdout(`Skipping ${skipped.name}: ${skipped.reason}.`);
+    }
     if (rollout.peers.length === 0 && rollout.self.state === "skipped") {
       deps.stdout(`Everything is already on ${target}.`);
       return 0;

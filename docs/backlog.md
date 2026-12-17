@@ -110,10 +110,14 @@ On the rig, the second node was unreachable, and the CLI printed only
 node were already on the release, so telling the two apart took a folder
 listing.
 
-Fix: the rollout returns the skipped peers with a reason (`unreachable`,
-`already on <version> (<hash12>)`, `version unknown`), and the CLI and the
-dashboard list them, for example "Skipping laptop: unreachable."
-It would be an additive field on the rollout status.
+**Shipped in v0.8.2.** The rollout status gains an optional `skipped` list
+(`{ deviceId, name, from?, code, reason }`; codes `unreachable`,
+`already-on-release`, `version-unknown`, and `not-in-directory` for a
+`--nodes` name the directory doesn't know). The CLI prints "Skipping
+laptop: unreachable." before the plan, and the dashboard lists them as
+`skipped` rows in the progress table. A record or daemon without the field
+reads as "none recorded". With `--nodes`, a named peer is always pushed to, so
+an already-current one still reports itself as "already running these bytes".
 
 ### Node lifecycle automation (daemon + model server)
 

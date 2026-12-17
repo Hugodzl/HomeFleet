@@ -205,6 +205,25 @@ describe("rollout status store", () => {
     expect(readRolloutStatusSync(dataDir)).toEqual(status);
   });
 
+  test("skipped peers round-trip; a record without them (older daemon) still reads", async () => {
+    const dataDir = await tempDir();
+    const withSkipped: RolloutStatus = {
+      ...status,
+      skipped: [
+        {
+          deviceId: "l",
+          name: "laptop",
+          code: "unreachable",
+          reason: "unreachable",
+        },
+      ],
+    };
+    await writeRolloutStatus(dataDir, withSkipped);
+    expect(readRolloutStatusSync(dataDir)).toEqual(withSkipped);
+    await writeRolloutStatus(dataDir, status);
+    expect(readRolloutStatusSync(dataDir)?.skipped).toBeUndefined();
+  });
+
   test("corrupt or wrongly shaped -> undefined", async () => {
     const dataDir = await tempDir();
     await writeRolloutStatus(dataDir, status);

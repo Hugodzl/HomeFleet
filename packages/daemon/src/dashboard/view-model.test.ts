@@ -510,6 +510,32 @@ describe("progressRows", () => {
   });
 });
 
+describe("progressRows skipped peers", () => {
+  test("skipped peers follow this node, with their reason", () => {
+    expect(
+      progressRows({
+        id: "r",
+        target: "0.6.0",
+        startedAt: "2026-10-23T00:00:00.000Z",
+        state: "done",
+        peers: [],
+        skipped: [
+          {
+            deviceId: "z",
+            name: "laptop",
+            code: "unreachable",
+            reason: "unreachable",
+          },
+        ],
+        self: { state: "succeeded" },
+      }),
+    ).toEqual([
+      { name: "This node", state: "succeeded", reason: "" },
+      { name: "laptop", state: "skipped", reason: "unreachable" },
+    ]);
+  });
+});
+
 describe("progressTitle", () => {
   test("a running rollout is progress; a finished one is the last rollout", () => {
     expect(progressTitle({ state: "running" })).toBe("Upgrade progress");
