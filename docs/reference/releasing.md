@@ -88,8 +88,8 @@ another review.
 
 A release candidate is the final `X.Y.Z` tarball published under a
 `vX.Y.Z-rc.N` tag as a GitHub **prerelease**. Update checks, the dashboard
-and a plain `homefleet upgrade` never see it (GitHub's "latest" is always a
-final). Hugo installs it on the rig on purpose, through the same push path
+and a plain `homefleet upgrade` never see it (the update check lists releases
+and takes the highest stable `vX.Y.Z`, skipping prereleases and drafts). Hugo installs it on the rig on purpose, through the same push path
 users run, before anyone else can.
 
 **When one is required (decided by Hugo):**

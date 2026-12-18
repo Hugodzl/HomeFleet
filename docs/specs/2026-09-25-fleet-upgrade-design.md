@@ -63,8 +63,11 @@ All new code is in `packages/daemon/src/upgrade/` unless stated otherwise.
   on bad input, and uses `node:crypto` only.
 - **`release-source.ts`**: two sources behind one interface,
   `fetchRelease(version) → { manifestBytes, signature, tarballPath }`:
-  - `GitHubReleaseSource` resolves `latest` via
-    `https://api.github.com/repos/Hugodzl/HomeFleet/releases/latest` and
+  - `GitHubReleaseSource` resolves the newest version by listing
+    `https://api.github.com/repos/Hugodzl/HomeFleet/releases?per_page=100`
+    and taking the highest stable `vX.Y.Z` (GitHub's `releases/latest` is by
+    creation time, so it can name the lower of two tags released together;
+    drafts, prereleases and odd tags are skipped) and
     downloads assets from `.../releases/download/v<v>/`;
   - `PeerReleaseSource` streams from a peer's
     `GET /hfp/v0/upgrade/tarball/:version` over the existing mTLS client.
