@@ -10,7 +10,7 @@ import {
   releaseFileName,
   signatureFileName,
 } from "./manifest.js";
-import { isSemver } from "./semver.js";
+import { compareSemver, isSemver } from "./semver.js";
 
 export interface FetchedRelease {
   manifestBytes: Buffer;
@@ -61,20 +61,52 @@ export class GitHubReleaseSource implements ReleaseSource {
     this.repo = options.repo ?? RELEASES_REPO;
   }
 
+  /**
+   * The highest stable `vX.Y.Z` release, by version. GitHub's
+   * `releases/latest` is by creation time, so two tags released within
+   * seconds of each other can mark the lower one "latest"; listing and
+   * comparing avoids that. Drafts, prereleases (candidates) and tags that
+   * are not `vX.Y.Z` are skipped. Only the newest 100 releases are
+   * considered (no pagination): the stable release is always among them
+   * unless 100 newer prereleases/drafts follow it.
+   */
   async latestVersion(): Promise<string> {
     const response = await this.get(
-      `https://api.github.com/repos/${this.repo}/releases/latest`,
+      `https://api.github.com/repos/${this.repo}/releases?per_page=100`,
       "application/vnd.github+json",
     );
-    const body = (await response.json()) as { tag_name?: unknown };
-    const tag = typeof body.tag_name === "string" ? body.tag_name : "";
-    const version = tag.startsWith("v") ? tag.slice(1) : tag;
-    if (!isSemver(version)) {
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new ReleaseFetchError("the releases list was not valid JSON");
+    }
+    if (!Array.isArray(body)) {
+      throw new ReleaseFetchError("the releases list was not a JSON array");
+    }
+    let best: string | undefined;
+    for (const entry of body as unknown[]) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const release = entry as {
+        tag_name?: unknown;
+        draft?: unknown;
+        prerelease?: unknown;
+      };
+      if (release.draft === true || release.prerelease === true) continue;
+      const tag = release.tag_name;
+      if (typeof tag !== "string" || !tag.startsWith("v")) continue;
+      const version = tag.slice(1);
+      if (!isSemver(version)) continue;
+      if (best === undefined || compareSemver(version, best) > 0) {
+        best = version;
+      }
+    }
+    if (best === undefined) {
       throw new ReleaseFetchError(
-        `the latest release tag "${tag}" is not vX.Y.Z`,
+        "no stable vX.Y.Z release found among the newest 100 GitHub releases",
       );
     }
-    return version;
+    return best;
   }
 
   async fetchRelease(

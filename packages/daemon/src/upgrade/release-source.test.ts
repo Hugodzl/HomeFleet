@@ -43,23 +43,80 @@ function fakeFetch(routes: Record<string, () => Response>): {
 }
 
 describe("GitHubReleaseSource", () => {
+  const LIST =
+    "https://api.github.com/repos/Hugodzl/HomeFleet/releases?per_page=100";
+  const latestOf = (releases: unknown) =>
+    new GitHubReleaseSource({
+      fetch: fakeFetch({ [LIST]: () => Response.json(releases) }).fetch,
+    }).latestVersion();
+
   test("latestVersion strips the v from tag_name", async () => {
-    const { fetch } = fakeFetch({
-      "https://api.github.com/repos/Hugodzl/HomeFleet/releases/latest": () =>
-        Response.json({ tag_name: "v0.5.1" }),
-    });
-    await expect(
-      new GitHubReleaseSource({ fetch }).latestVersion(),
-    ).resolves.toBe("0.5.1");
+    await expect(latestOf([{ tag_name: "v0.5.1" }])).resolves.toBe("0.5.1");
   });
 
-  test("latestVersion rejects a non-semver tag", async () => {
-    const { fetch } = fakeFetch({
-      "https://api.github.com/repos/Hugodzl/HomeFleet/releases/latest": () =>
-        Response.json({ tag_name: "nightly" }),
+  test("latestVersion picks the highest version, not the newest-created", async () => {
+    // GitHub lists by creation: v0.8.2 was created after v0.8.3.
+    await expect(
+      latestOf([
+        { tag_name: "v0.8.2" },
+        { tag_name: "v0.8.3" },
+        { tag_name: "v0.8.1" },
+      ]),
+    ).resolves.toBe("0.8.3");
+    await expect(
+      latestOf([{ tag_name: "v0.9.0" }, { tag_name: "v0.10.0" }]),
+    ).resolves.toBe("0.10.0");
+  });
+
+  test("latestVersion ignores prereleases and drafts", async () => {
+    await expect(
+      latestOf([
+        { tag_name: "v0.9.0-rc.1", prerelease: true },
+        { tag_name: "v0.9.0", draft: true },
+        { tag_name: "v0.9.1", prerelease: true },
+        { tag_name: "v0.8.3", prerelease: false, draft: false },
+      ]),
+    ).resolves.toBe("0.8.3");
+  });
+
+  test("latestVersion skips malformed tags instead of failing", async () => {
+    await expect(
+      latestOf([
+        { tag_name: "nightly" },
+        { tag_name: "v1.2" },
+        { tag_name: "v1.2.3-rc.1" },
+        { tag_name: "0.9.9" },
+        { tag_name: 7 },
+        null,
+        "x",
+        { tag_name: "v0.8.2" },
+      ]),
+    ).resolves.toBe("0.8.2");
+  });
+
+  test("latestVersion errors clearly when nothing is eligible", async () => {
+    for (const list of [
+      [],
+      [{ tag_name: "v0.9.0-rc.1", prerelease: true }],
+      [{ tag_name: "nightly" }],
+    ]) {
+      await expect(latestOf(list)).rejects.toThrow(/no stable vX\.Y\.Z/);
+    }
+    await expect(latestOf({ message: "nope" })).rejects.toThrow(
+      ReleaseFetchError,
+    );
+  });
+
+  test("latestVersion maps HTTP errors and bad JSON to ReleaseFetchError", async () => {
+    const limited = fakeFetch({
+      [LIST]: () => new Response("rate limited", { status: 403 }),
     });
     await expect(
-      new GitHubReleaseSource({ fetch }).latestVersion(),
+      new GitHubReleaseSource({ fetch: limited.fetch }).latestVersion(),
+    ).rejects.toThrow(/HTTP 403/);
+    const garbage = fakeFetch({ [LIST]: () => new Response("<html>") });
+    await expect(
+      new GitHubReleaseSource({ fetch: garbage.fetch }).latestVersion(),
     ).rejects.toThrow(ReleaseFetchError);
   });
 
