@@ -3,11 +3,9 @@
  * Keep in sync with view-model.js; view-model.test.ts exercises both.
  */
 
-import type { ModelInfo } from "@homefleet/protocol";
 import type {
+  ControlJobs,
   ControlStatus,
-  DelegatedJobSummary,
-  WorkerJobSummary,
 } from "../../control/control-server.js";
 import type { NodeDirectoryEntry } from "../../mcp/node-directory.js";
 import type { RolloutStatus } from "../../upgrade/rollout.js";
@@ -17,40 +15,105 @@ export function relativeTime(
   epochMs: number | undefined,
   nowMs: number,
 ): string;
-export function selfRows(status: ControlStatus): Array<[string, string]>;
-export function modelRows(
-  models: ModelInfo[],
-): Array<{ id: string; label: string; status: string }>;
-export interface NodeRow {
-  name: string;
-  deviceId: string;
-  endpoint: string;
-  reachable: "yes" | "no";
+export type PillKind = "ok" | "busy" | "offline" | "warn" | "bad";
+export interface Pill {
+  kind: PillKind;
+  text: string;
+}
+export interface ModelEntry {
+  id: string;
+  label?: string;
+  status?: string;
+}
+export const COLLAPSED_CHIPS: number;
+export interface ChipView {
+  total: number;
+  canExpand: boolean;
+  expanded: boolean;
+  /** Models behind "+N more"; 0 when expanded or when everything fits. */
+  hidden: number;
+  chips: Array<{ id: string; note: string; warn: boolean; title: string }>;
+  /** "6 models" */
+  summary: string;
+}
+export function modelChips(models: ModelEntry[], expanded: boolean): ChipView;
+export function statusPills(node: {
+  online: boolean;
+  activeJobs: number;
+  maxJobs: number;
+  models: Array<{ status?: string }>;
+}): Pill[];
+export function versionParts(row: {
   version: string;
-  /** First 12 hex chars of the peer's release tarball hash, or a dash. */
+  skew: boolean;
+  upgrade: { eligible: boolean };
+  upgradeTarget?: string;
+}): {
+  version: string;
+  target: string | undefined;
+  warn: string | undefined;
+};
+/** One node of the fleet table; this node and a peer have the same shape. */
+export interface FleetRow {
+  key: string;
+  isSelf: boolean;
+  name: string;
+  fullId: string;
+  online: boolean;
+  activeJobs: number;
+  maxJobs: number;
+  models: ModelEntry[];
+  version: string;
+  /** First 12 hex chars of the release tarball hash, or "". */
   release: string;
   skew: boolean;
-  executors: string;
-  models: string;
-  /** A peer model reports a catalog status other than "ok". */
-  modelsWarn: boolean;
-  load: string;
-  fullId: string;
-  allowRemote: boolean;
-  activeJobs: number;
   upgrade: UpgradeBadge;
+  upgradeTarget: string | undefined;
+  /** Muted line under the name: platform and ports, or the peer's address. */
+  detail: string;
+  executors: string;
+  pills: Pill[];
 }
+export function fleetRows(
+  status: ControlStatus,
+  nodes: NodeDirectoryEntry[],
+): FleetRow[];
+export function fleetSummary(
+  rows: Array<{ online: boolean; activeJobs: number }>,
+): { online: number; offline: number; jobs: number };
+export function upgradeBanner(
+  rows: Array<{ upgrade: { eligible: boolean; why: string } }>,
+  target: string | undefined,
+): { target: string; eligible: number; total: number; text: string } | null;
+export function renderIsolated(
+  sections: Array<[string, () => void]>,
+): Array<{ name: string; message: string }>;
+export function renderErrorText(
+  failures: Array<{ name: string; message: string }>,
+): string;
+export function jobStatusKind(status: string): PillKind;
+export interface JobRow {
+  key: string;
+  dir: "in" | "out";
+  jobId: string;
+  type: string;
+  peer: string;
+  repoId: string;
+  status: string;
+  /** For out jobs: "last seen 2m ago" / "not checked yet"; "" for in jobs. */
+  statusNote: string;
+  when: string;
+  /** In jobs: "started 1m ago · finished 1s ago"; "" for out jobs. */
+  timing: string;
+  detail: string;
+}
+export function jobRows(jobs: ControlJobs, nowMs: number): JobRow[];
 export interface UpgradeBadge {
   eligible: boolean;
   label: string;
   why: string;
 }
 export function compareVersions(a: string, b: string): -1 | 0 | 1;
-export function nodeRows(
-  nodes: NodeDirectoryEntry[],
-  ourVersion: string,
-  target?: string,
-): NodeRow[];
 export function selfUpgrade(status: {
   daemonVersion: string;
   availableUpgrade?: string;
@@ -67,9 +130,21 @@ export function confirmSummary(input: {
   self: { included: boolean; version: string; activeJobs: number };
   forceSelf: boolean;
 }): { title: string; lines: string[]; canConfirm: boolean };
-export function progressRows(
-  rollout: RolloutStatus | null,
-): Array<{ name: string; state: string; reason: string }>;
+export type StepKind = PillKind;
+export function stepKind(state: string): StepKind;
+export interface RolloutStep {
+  name: string;
+  state: string;
+  reason: string;
+  /** This node's step: always the last one. */
+  last: boolean;
+  order: number;
+  kind: StepKind;
+}
+export function rolloutSteps(rollout: RolloutStatus | null): {
+  steps: RolloutStep[];
+  skipped: Array<{ name: string; reason: string }>;
+} | null;
 export function progressTitle(rollout: { state: string }): string;
 export function checkSummary(
   result: { current: string; latest: string; available: boolean } | Error,
@@ -86,19 +161,6 @@ export function reloadDecision(input: {
   lastReloadAt: number;
   now: number;
 }): boolean;
-export function workerJobRows(
-  jobs: WorkerJobSummary[],
-  nowMs: number,
-): Array<Record<string, string>>;
-export function delegatedJobRows(
-  jobs: DelegatedJobSummary[],
-  nowMs: number,
-): Array<Record<string, string>>;
-export function versionCell(row: {
-  version: string;
-  skew: boolean;
-  upgrade: { eligible: boolean; label: string };
-}): { text: string; className: string | undefined };
 export function restartBannerState(input: {
   confirmedSelfOrFleet: boolean;
   rollout: RolloutStatus | null;

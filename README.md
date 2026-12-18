@@ -6,7 +6,7 @@
 
 HomeFleet turns the computers in your home into a fleet your AI coding agent can use. Install a small daemon on each machine, pair them once, and any MCP-capable agent (Claude Code, LM Studio, goose, Cline, ...) gains tools to see every machine in the house and delegate work to them — the delegated work runs entirely on **local models**, entirely on **your LAN**; the agent in front can be cloud or local, but the jobs never leave the house.
 
-> **Status: v0.8.2 — pre-alpha.** Windows-first; installed from a GitHub
+> **Status: v0.8.3 — pre-alpha.** Windows-first; installed from a GitHub
 > Release, not from the npm registry yet. The [Quickstart](#quickstart) runs on a
 > single machine; pairing two real machines is the
 > [two-machine demo](#two-machine-demo). What changed in each version is on the
@@ -102,7 +102,7 @@ Workers can write code, not just read it. Configure `executors.write` on a worke
 
 ## Install
 
-You need **Node 20.19+ or 22.12+** and git. Install the [latest release](https://github.com/Hugodzl/HomeFleet/releases/latest) (currently v0.8.2) globally:
+You need **Node 20.19+ or 22.12+** and git. Install the [latest release](https://github.com/Hugodzl/HomeFleet/releases/latest) (currently v0.8.3) globally:
 
 ```bash
 npm i -g https://github.com/Hugodzl/HomeFleet/releases/download/v<version>/homefleet-<version>.tgz
@@ -378,7 +378,8 @@ Done:
   without a rebuild ([spec](docs/specs/2026-11-12-release-candidates-design.md));
   v0.8.1 added the Node-version check before an upgrade and release-cache
   pruning; v0.8.2 makes `homefleet fleet upgrade` name the peers it skips and
-  why
+  why; v0.8.3 redesigns the dashboard (one fleet table, one upgrade banner,
+  a rollout stepper, light and dark themes)
 
 Still open from the approved order ([backlog structuring doc](docs/specs/2026-07-12-backlog-structuring.md),
 2026-07-12): painless install and fleet expansion (B1, beyond the v0.3

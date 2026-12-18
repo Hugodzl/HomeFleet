@@ -46,7 +46,15 @@ const FORBIDDEN_JS: RegExp[] = [
 
 test("client JS contains no HTML/eval sinks and no unexpected request method", async () => {
   const sources = await assetSources(".js");
-  expect(sources.map(([n]) => n).sort()).toEqual(["app.js", "view-model.js"]);
+  // Every .js in the assets dir is scanned, so a new module cannot slip past.
+  expect(sources.map(([n]) => n)).toEqual(
+    expect.arrayContaining([
+      "app.js",
+      "api.js",
+      "upgrade-ui.js",
+      "view-model.js",
+    ]),
+  );
   for (const [name, source] of sources) {
     for (const pattern of FORBIDDEN_JS) {
       expect({ name, hit: pattern.test(source) }).toEqual({
@@ -59,10 +67,25 @@ test("client JS contains no HTML/eval sinks and no unexpected request method", a
 
 const ALLOWED_POST_PATHS = ["/control/upgrade/prepare", "/control/upgrade"];
 
+/**
+ * The source with comments, string/template literals and import statements
+ * blanked out, so identifier checks only see code.
+ */
+function stripNonCode(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1")
+    .replace(/import\s*\{[^}]*\}\s*from\s*"[^"]*";?/g, "")
+    .replace(
+      /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g,
+      '""',
+    );
+}
+
 /** Everything wrong with a client source's fetch/POST discipline (empty = ok). */
 function fetchViolations(source: string): string[] {
   const problems: string[] = [];
-  const calls = source.split(/\bfetch\(/).slice(1);
+  const calls = source.split(/\bfetch\s*\(/).slice(1);
   let posts = 0;
   for (const part of calls) {
     // This call's options object, up to its closing `});`.
@@ -82,8 +105,8 @@ function fetchViolations(source: string): string[] {
   }
   // Every `postJson(` is the definition (1) or a call whose first argument is
   // a double-quoted literal naming an allowed route.
-  const mentions = (source.match(/\bpostJson\(/g) ?? []).length;
-  const literal = [...source.matchAll(/\bpostJson\(\s*"([^"]+)"/g)].map(
+  const mentions = (source.match(/\bpostJson\s*\(/g) ?? []).length;
+  const literal = [...source.matchAll(/\bpostJson\s*\(\s*"([^"]+)"/g)].map(
     (m) => m[1] as string,
   );
   if (mentions !== literal.length + 1) {
@@ -94,6 +117,15 @@ function fetchViolations(source: string): string[] {
       problems.push(`postJson to disallowed path ${p}`);
     }
   }
+  // `const f = fetch` / `const p = postJson; p(x)`: any use of the names
+  // that is not a direct call (import lines and comments/strings aside).
+  const code = stripNonCode(source);
+  if (/\bfetch\b(?!\s*\()/.test(code)) {
+    problems.push("bare fetch identifier (not a direct call)");
+  }
+  if (/\bpostJson\b(?!\s*\()/.test(code)) {
+    problems.push("bare postJson identifier (not a direct call)");
+  }
   if (literal.length === 0) {
     problems.push("no postJson callers found");
   }
@@ -101,8 +133,18 @@ function fetchViolations(source: string): string[] {
 }
 
 test("every fetch names its method; the only POSTs are the two upgrade routes, with the token", async () => {
-  const source = await readFile(path.join(assetsDir, "app.js"), "utf8");
-  expect(fetchViolations(source)).toEqual([]);
+  // One POST call site across ALL modules: scan them as one source.
+  const sources = await assetSources(".js");
+  expect(
+    fetchViolations(sources.map(([, source]) => source).join("\n")),
+  ).toEqual([]);
+  // Network access lives in api.js alone.
+  for (const [name, source] of sources) {
+    expect({ name, hit: /\bfetch\s*\(/.test(source) }).toEqual({
+      name,
+      hit: name === "api.js",
+    });
+  }
 });
 
 test("the fetch scan flags bypass attempts", () => {
@@ -132,6 +174,36 @@ fetch(p, { method: verb, cache: "no-store" });`),
     fetchViolations(`${good}
 fetch(p, { method: 'POST', cache: "x" });`),
   ).toContain("fetch without a literal double-quoted GET/POST method");
+  // Bypass shapes the first version of this scan missed.
+  expect(
+    fetchViolations(`${good}
+postJson ("/control/pair", {});`),
+  ).toContain("postJson to disallowed path /control/pair");
+  expect(
+    fetchViolations(`${good}
+const p = postJson;
+p(x);`),
+  ).toContain("bare postJson identifier (not a direct call)");
+  expect(
+    fetchViolations(`${good}
+const f = fetch;
+f(p, { method: "DELETE" });`),
+  ).toContain("bare fetch identifier (not a direct call)");
+  expect(
+    fetchViolations(`${good}
+fetch (p, { method: verb, cache: "x" });`),
+  ).toContain("fetch without a literal double-quoted GET/POST method");
+  expect(
+    fetchViolations(`${good}
+await fetch (p, { method: "POST", headers: {} });`),
+  ).toContain("POST fetch without the token header");
+  // Names inside comments, strings and import lines are not code.
+  expect(
+    fetchViolations(`import { getJson, postJson } from "./api.js";
+// we fetch data; postJson is the one POST helper
+${good}
+const label = "fetch";`),
+  ).toEqual([]);
   expect(
     FORBIDDEN_JS.some((re) => re.test(`fetch(p, { method: 'POST' });`)),
   ).toBe(true);
@@ -139,9 +211,35 @@ fetch(p, { method: 'POST', cache: "x" });`),
   expect(FORBIDDEN_JS.some((re) => re.test(`{ method: "POST" }`))).toBe(false);
 });
 
-test("app.js never embeds a 64-hex literal (the token comes from the page meta)", async () => {
-  const source = await readFile(path.join(assetsDir, "app.js"), "utf8");
-  expect(source).not.toMatch(/[0-9a-f]{64}/i);
+test("no module embeds a 64-hex literal (the token comes from the page meta)", async () => {
+  for (const [name, source] of await assetSources(".js")) {
+    expect({ name, hit: /[0-9a-f]{64}/i.test(source) }).toEqual({
+      name,
+      hit: false,
+    });
+  }
+});
+
+test("every module the page imports is served, and nothing else is imported", async () => {
+  const served = new Set(
+    (await assetSources(".js")).map(([name]) => `./${name}`),
+  );
+  for (const [name, source] of await assetSources(".js")) {
+    for (const match of source.matchAll(/from "([^"]+)"/g)) {
+      expect({
+        name,
+        import: match[1],
+        ok: served.has(match[1] as string),
+      }).toEqual({ name, import: match[1], ok: true });
+    }
+  }
+});
+
+test("the stylesheet has no remote url() and no @import (CSP: self only)", async () => {
+  const css = (await assetSources(".css"))
+    .map(([, source]) => source)
+    .join("\n");
+  expect(css).not.toMatch(/url\(|@import/);
 });
 
 test("index.html has no inline script, inline handlers, or inline styles", async () => {

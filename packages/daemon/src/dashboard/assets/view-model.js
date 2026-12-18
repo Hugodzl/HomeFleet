@@ -50,39 +50,6 @@ export function relativeTime(epochMs, nowMs) {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-/** @param {any} status a ControlStatus */
-export function selfRows(status) {
-  return [
-    ["Name", status.name],
-    ["Device ID", status.deviceId],
-    ["Platform", status.platform],
-    [
-      "Version",
-      `daemon ${status.daemonVersion}${
-        typeof status.releaseSha256 === "string"
-          ? ` (${status.releaseSha256.slice(0, 12)})`
-          : ""
-      } · protocol ${status.protocolVersion}`,
-    ],
-    [
-      "Ports",
-      `HFP ${status.hfpPort} · MCP ${status.mcpPort} · control ${status.controlPort}`,
-    ],
-    ["Roles", list(status.roles)],
-    ["Executors", list(status.executors)],
-    ["Load", `${status.activeJobs} / ${status.maxConcurrentJobs} jobs running`],
-  ];
-}
-
-/** @param {any[]} models ModelInfo[] */
-export function modelRows(models) {
-  return models.map((model) => ({
-    id: model.id,
-    label: model.label ?? DASH,
-    status: model.status ?? DASH,
-  }));
-}
-
 /**
  * Strict X.Y.Z comparison, self-contained (this file ships to the browser
  * with no imports). Anything that is not X.Y.Z sorts lowest.
@@ -154,90 +121,324 @@ export function selfUpgrade(status) {
   return { eligible: true, label: `⬆ ${target} available`, why: "" };
 }
 
+/** Models shown before "+N more" (the rest wait behind the expander). */
+export const COLLAPSED_CHIPS = 3;
+
+/** @param {string} status a model's catalog status */
+function modelNote(status) {
+  return status === "not_served" ? "not served" : status;
+}
+
 /**
- * @param {any[]} nodes NodeDirectoryEntry[]
- * @param {string} ourVersion this daemon's daemonVersion
- * @param {string} [target] the upgrade target, when one is available
+ * The chips for one node's model catalog, in the node's own order. Collapsed,
+ * only the first COLLAPSED_CHIPS show and `hidden` counts the rest; expanded
+ * shows them all. A catalog that fits needs neither control (`canExpand`).
+ * @param {Array<{id: string, label?: string, status?: string}>} models
+ * @param {boolean} expanded
  */
-export function nodeRows(nodes, ourVersion, target) {
-  return nodes.map((node) => {
+export function modelChips(models, expanded) {
+  const canExpand = models.length > COLLAPSED_CHIPS;
+  const open = expanded && canExpand;
+  const shown = open ? models : models.slice(0, COLLAPSED_CHIPS);
+  return {
+    total: models.length,
+    canExpand,
+    expanded: open,
+    hidden: open ? 0 : Math.max(0, models.length - COLLAPSED_CHIPS),
+    chips: shown.map((model) => {
+      const bad = model.status !== undefined && model.status !== "ok";
+      return {
+        id: model.id,
+        // A bad catalog status is spelled out on the chip, never colour alone.
+        note: bad ? modelNote(String(model.status)) : "",
+        warn: bad,
+        title:
+          model.label !== undefined && model.label !== model.id
+            ? `${model.label} (${model.id})`
+            : model.id,
+      };
+    }),
+    summary: `${models.length} ${models.length === 1 ? "model" : "models"}`,
+  };
+}
+
+/**
+ * Extra status pills for model servers that are down or drifted: one per
+ * distinct non-ok catalog status ("1 model unreachable", "2 models not served").
+ * @param {Array<{status?: string}>} models
+ */
+function modelProblems(models) {
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const model of models) {
+    if (model.status !== undefined && model.status !== "ok") {
+      counts.set(model.status, (counts.get(model.status) ?? 0) + 1);
+    }
+  }
+  return [...counts].map(([status, n]) => ({
+    kind: "warn",
+    text: `${n} ${n === 1 ? "model" : "models"} ${modelNote(status)}`,
+  }));
+}
+
+/**
+ * The status pills of one node: a primary pill (idle / "1 of 2 busy" /
+ * offline) and, when online, one warn pill per model-catalog problem. Every
+ * pill carries its meaning as text; colour only reinforces it.
+ * @param {{online: boolean, activeJobs: number, maxJobs: number, models: Array<{status?: string}>}} node
+ * @returns {Array<{kind: "ok" | "busy" | "offline" | "warn", text: string}>}
+ */
+export function statusPills({ online, activeJobs, maxJobs, models }) {
+  if (!online) {
+    return [{ kind: "offline", text: "offline" }];
+  }
+  const primary =
+    activeJobs > 0
+      ? {
+          kind: /** @type {const} */ ("busy"),
+          text: `${activeJobs} of ${maxJobs} busy`,
+        }
+      : {
+          kind: /** @type {const} */ ("ok"),
+          // The limit stays visible for an idle node too.
+          text:
+            maxJobs > 0
+              ? `idle · up to ${maxJobs} ${maxJobs === 1 ? "job" : "jobs"}`
+              : "idle",
+        };
+  return [primary, ...modelProblems(models)];
+}
+
+/**
+ * The version cell as separate parts: the version itself, the upgrade target
+ * (shown as an arrow) and the "differs from ours" warning. The arrow wins
+ * whenever the node can take the upgrade; the warning only shows when it
+ * cannot.
+ * @param {{version: string, skew: boolean, upgrade: {eligible: boolean}, upgradeTarget?: string}} row
+ * @returns {{version: string, target: string | undefined, warn: string | undefined}}
+ */
+export function versionParts(row) {
+  if (row.upgrade.eligible && row.upgradeTarget !== undefined) {
+    return { version: row.version, target: row.upgradeTarget, warn: undefined };
+  }
+  return {
+    version: row.version,
+    target: undefined,
+    warn: row.skew ? "differs from ours" : undefined,
+  };
+}
+
+/** @param {any} info a NodeInfo-like object (`releaseSha256?`) */
+function shortRelease(info) {
+  return typeof info?.releaseSha256 === "string"
+    ? info.releaseSha256.slice(0, 12)
+    : "";
+}
+
+/**
+ * One row per node, this node first, then every paired peer: the shape both
+ * the fleet table and (later) a node detail page render. The same fields
+ * describe either kind of node.
+ * @param {any} status a ControlStatus
+ * @param {any[]} nodes NodeDirectoryEntry[]
+ */
+export function fleetRows(status, nodes) {
+  const target = status.availableUpgrade;
+  const mine = selfUpgrade(status);
+  const self = {
+    key: status.deviceId,
+    isSelf: true,
+    name: status.name,
+    fullId: status.deviceId,
+    online: true,
+    activeJobs: status.activeJobs,
+    maxJobs: status.maxConcurrentJobs,
+    models: status.models,
+    version: status.daemonVersion,
+    release: shortRelease(status),
+    skew: false,
+    upgrade: mine,
+    upgradeTarget: mine.eligible ? target : undefined,
+    detail: `${status.platform} · HFP ${status.hfpPort} · MCP ${status.mcpPort} · control ${status.controlPort}`,
+    executors: list(status.executors),
+  };
+  const peers = nodes.map((node) => {
     const info = node.reachable ? node.nodeInfo : undefined;
+    const upgrade = peerUpgrade(node, target);
+    const endpoint =
+      node.host !== undefined && node.port !== undefined
+        ? `${node.host}:${node.port}`
+        : DASH;
     return {
-      fullId: node.deviceId,
-      allowRemote: info?.upgrade?.allowRemote === true,
-      activeJobs: info?.activeJobs ?? 0,
-      upgrade: peerUpgrade(node, target),
+      key: node.deviceId,
+      isSelf: false,
       name: node.name,
-      deviceId: shortId(node.deviceId),
-      endpoint:
-        node.host !== undefined && node.port !== undefined
-          ? `${node.host}:${node.port}`
-          : DASH,
-      reachable: node.reachable ? "yes" : "no",
+      fullId: node.deviceId,
+      online: info !== undefined,
+      activeJobs: info?.activeJobs ?? 0,
+      maxJobs: info?.maxConcurrentJobs ?? 0,
+      models: info?.models ?? [],
       version: info?.daemonVersion ?? DASH,
-      // The tarball hash tells two builds of one version apart (a pre-release
-      // build and its final); a dash when the peer does not report it.
-      release:
-        typeof info?.releaseSha256 === "string"
-          ? info.releaseSha256.slice(0, 12)
-          : DASH,
-      skew: info !== undefined && info.daemonVersion !== ourVersion,
+      release: shortRelease(info),
+      skew: info !== undefined && info.daemonVersion !== status.daemonVersion,
+      upgrade,
+      upgradeTarget: upgrade.eligible ? target : undefined,
+      detail: endpoint,
       executors: info !== undefined ? list(info.executors) : DASH,
-      // Same `id (status)` form as `homefleet nodes`: a reachable daemon can
-      // still have a model server that is down.
-      models:
-        info !== undefined
-          ? list(
-              info.models.map((/** @type {any} */ m) =>
-                m.status !== undefined ? `${m.id} (${m.status})` : m.id,
-              ),
-            )
-          : DASH,
-      modelsWarn:
-        info?.models.some(
-          (/** @type {any} */ m) => m.status !== undefined && m.status !== "ok",
-        ) === true,
-      load:
-        info !== undefined
-          ? `${info.activeJobs} / ${info.maxConcurrentJobs}`
-          : DASH,
     };
   });
-}
-
-/**
- * @param {any[]} jobs WorkerJobSummary[]
- * @param {number} nowMs
- */
-export function workerJobRows(jobs, nowMs) {
-  return jobs.map((job) => ({
-    jobId: shortId(job.jobId),
-    type: job.type,
-    owner: job.ownerName ?? shortId(job.ownerDeviceId),
-    repoId: job.repoId,
-    status: job.status,
-    created: relativeTime(job.createdAt, nowMs),
-    started: relativeTime(job.startedAt, nowMs),
-    finished: relativeTime(job.terminalAt, nowMs),
-    error: job.errorCode ?? "",
+  return [self, ...peers].map((row) => ({
+    ...row,
+    pills: statusPills(row),
   }));
 }
 
 /**
- * @param {any[]} jobs DelegatedJobSummary[]
+ * The top bar's numbers: nodes online / offline (this node counts as online)
+ * and jobs running across the online ones.
+ * @param {Array<{online: boolean, activeJobs: number}>} rows
+ */
+export function fleetSummary(rows) {
+  const online = rows.filter((r) => r.online);
+  return {
+    online: online.length,
+    offline: rows.length - online.length,
+    jobs: online.reduce((sum, r) => sum + r.activeJobs, 0),
+  };
+}
+
+/** @param {string} why an UpgradeBadge.why */
+function reasonLabel(why) {
+  return why === "unreachable" ? "offline" : why;
+}
+
+/**
+ * The one upgrade banner: null when no node can take an upgrade, otherwise
+ * the headline ("v0.8.2 available, 2 of 3 nodes can take it (1 offline)")
+ * counting this node too.
+ * @param {Array<{upgrade: {eligible: boolean, why: string}}>} rows
+ * @param {string | undefined} target
+ */
+export function upgradeBanner(rows, target) {
+  const eligible = rows.filter((r) => r.upgrade.eligible).length;
+  if (target === undefined || eligible === 0) {
+    return null;
+  }
+  /** @type {Map<string, number>} */
+  const reasons = new Map();
+  for (const row of rows) {
+    if (!row.upgrade.eligible) {
+      const label = reasonLabel(row.upgrade.why);
+      reasons.set(label, (reasons.get(label) ?? 0) + 1);
+    }
+  }
+  const why = [...reasons].map(([label, n]) => `${n} ${label}`).join(", ");
+  return {
+    target,
+    eligible,
+    total: rows.length,
+    text: `v${target} available, ${eligible} of ${rows.length} ${
+      rows.length === 1 ? "node" : "nodes"
+    } can take it${why !== "" ? ` (${why})` : ""}`,
+  };
+}
+
+/**
+ * Runs each named render section on its own, so one that throws neither
+ * skips the others nor looks like a failed poll. Returns what failed.
+ * @param {Array<[string, () => void]>} sections
+ * @returns {Array<{name: string, message: string}>}
+ */
+export function renderIsolated(sections) {
+  /** @type {Array<{name: string, message: string}>} */
+  const failures = [];
+  for (const [name, run] of sections) {
+    try {
+      run();
+    } catch (error) {
+      failures.push({
+        name,
+        message: error instanceof Error ? error.message : "render failed",
+      });
+    }
+  }
+  return failures;
+}
+
+/** @param {Array<{name: string, message: string}>} failures */
+export function renderErrorText(failures) {
+  return `Page error: could not draw ${failures
+    .map((f) => `${f.name} (${f.message})`)
+    .join(", ")}. The daemon answered; this is a bug in the dashboard.`;
+}
+
+/** @param {string} status a job status */
+export function jobStatusKind(status) {
+  switch (status) {
+    case "succeeded":
+      return "ok";
+    case "running":
+      return "busy";
+    case "failed":
+      return "bad";
+    case "queued":
+    case "canceled":
+      return "offline";
+    default:
+      return "offline";
+  }
+}
+
+/**
+ * Worker (in) and delegated (out) jobs merged into one list, newest first.
+ * An "out" row's status is the last one an MCP tool saw, so it carries a
+ * `statusNote` saying when (or that nothing has checked yet): that nuance
+ * stays visible without a caveat paragraph.
+ * @param {{worker: any[], delegated: any[]}} jobs
  * @param {number} nowMs
  */
-export function delegatedJobRows(jobs, nowMs) {
-  return jobs.map((job) => ({
-    jobId: shortId(job.jobId),
-    type: job.type,
-    target: job.targetName ?? shortId(job.targetDeviceId),
-    repoId: job.repoId,
-    sent: relativeTime(job.recordedAt, nowMs),
-    status: job.lastStatus,
-    seen: relativeTime(job.lastStatusAt, nowMs),
-    branch: job.appliedBranch ?? "",
+export function jobRows(jobs, nowMs) {
+  const incoming = jobs.worker.map((job) => ({
+    sortAt: job.createdAt,
+    row: {
+      key: `in:${job.jobId}`,
+      dir: "in",
+      jobId: shortId(job.jobId),
+      type: job.type,
+      peer: job.ownerName ?? shortId(job.ownerDeviceId),
+      repoId: job.repoId,
+      status: job.status,
+      statusNote: "",
+      when: relativeTime(job.createdAt, nowMs),
+      // Visible text under the When cell, so no tooltip or mouse is needed.
+      timing: `started ${relativeTime(job.startedAt, nowMs)} · finished ${relativeTime(job.terminalAt, nowMs)}`,
+      detail: job.errorCode ?? "",
+    },
   }));
+  const outgoing = jobs.delegated.map((job) => ({
+    sortAt: job.recordedAt,
+    row: {
+      key: `out:${job.jobId}`,
+      dir: "out",
+      jobId: shortId(job.jobId),
+      type: job.type,
+      peer: job.targetName ?? shortId(job.targetDeviceId),
+      repoId: job.repoId,
+      status: job.lastStatus,
+      statusNote:
+        // The registry stamps lastStatusAt at record time; only a later
+        // value means an MCP tool has actually looked at the job.
+        job.lastStatusAt <= job.recordedAt
+          ? "not checked yet"
+          : `last seen ${relativeTime(job.lastStatusAt, nowMs)}`,
+      when: relativeTime(job.recordedAt, nowMs),
+      timing: "",
+      detail: job.appliedBranch ?? "",
+    },
+  }));
+  return [...incoming, ...outgoing]
+    .sort((a, b) => (b.sortAt ?? 0) - (a.sortAt ?? 0))
+    .map((entry) => entry.row);
 }
 
 /**
@@ -295,31 +496,61 @@ export function confirmSummary({ prepared, error, peers, self, forceSelf }) {
   return { title: `Upgrade to v${target}`, lines, canConfirm: anyEligible };
 }
 
-/** @param {any} rollout RolloutStatus | null */
-export function progressRows(rollout) {
-  if (rollout === null || rollout === undefined) {
-    return [];
+/** @param {string} state a rollout step state */
+export function stepKind(state) {
+  switch (state) {
+    case "succeeded":
+      return "ok";
+    case "pushing":
+    case "restarting":
+      return "busy";
+    case "refused":
+    case "too-old":
+    case "unreachable":
+      return "warn";
+    case "rolled-back":
+    case "failed":
+    case "timeout":
+      return "bad";
+    default:
+      // pending, skipped
+      return "offline";
   }
-  return [
-    ...rollout.peers.map((/** @type {any} */ p) => ({
-      name: p.name,
-      state: p.state,
-      reason: p.reason ?? "",
-    })),
+}
+
+/**
+ * The rollout as a stepper: the peers in the order they are pushed to, then
+ * this node, always last. Peers the rollout left out are listed apart with
+ * their reasons (absent on records from older daemons). `null` for no rollout.
+ * @param {any} rollout RolloutStatus | null
+ */
+export function rolloutSteps(rollout) {
+  if (rollout === null || rollout === undefined) {
+    return null;
+  }
+  const peers = rollout.peers.map((/** @type {any} */ p) => ({
+    name: p.name,
+    state: p.state,
+    reason: p.reason ?? "",
+    last: false,
+  }));
+  const steps = [
+    ...peers,
     {
       name: "This node",
       state: rollout.self.state,
       reason: rollout.self.reason ?? "",
+      last: true,
     },
-    // Known peers left out of the rollout, with why (absent on older records).
-    ...(Array.isArray(rollout.skipped) ? rollout.skipped : []).map(
-      (/** @type {any} */ p) => ({
-        name: p.name,
-        state: "skipped",
-        reason: p.reason ?? "",
-      }),
-    ),
-  ];
+  ].map((step, index) => ({
+    ...step,
+    order: index + 1,
+    kind: stepKind(step.state),
+  }));
+  const skipped = (Array.isArray(rollout.skipped) ? rollout.skipped : []).map(
+    (/** @type {any} */ p) => ({ name: p.name, reason: p.reason ?? "" }),
+  );
+  return { steps, skipped };
 }
 
 /**
@@ -368,22 +599,6 @@ export function reloadDecision({
     (statusVersion !== loadedVersion || badToken) &&
     now - lastReloadAt >= 10_000
   );
-}
-
-/**
- * Version column of a peer row: the upgrade badge wins whenever the node is
- * eligible (whatever its skew); otherwise skew gets the warning suffix.
- * @param {{version: string, skew: boolean, upgrade: {eligible: boolean, label: string}}} row
- * @returns {{text: string, className: string | undefined}}
- */
-export function versionCell(row) {
-  if (row.upgrade.eligible) {
-    return { text: `${row.version} ${row.upgrade.label}`, className: "badge" };
-  }
-  if (row.skew) {
-    return { text: `${row.version} (differs from ours)`, className: "warn" };
-  }
-  return { text: row.version, className: undefined };
 }
 
 /**
@@ -443,47 +658,26 @@ export function shouldKeepWatching({
 }
 
 /**
- * Table columns as [row key, header], per table. app.js renders headers from
- * here and takes each header's tooltip from HELP under the same scope + key.
+ * Table columns as [row key, header], per table. The renderers take headers
+ * from here and each header's tooltip from HELP under the same scope + key.
  * @type {Record<string, Array<[string, string]>>}
  */
 export const COLUMNS = {
-  models: [
-    ["id", "Model"],
-    ["label", "Label"],
-    ["status", "Catalog status"],
-  ],
-  nodes: [
-    ["name", "Name"],
-    ["deviceId", "Device"],
-    ["endpoint", "Endpoint"],
-    ["reachable", "Reachable"],
-    ["version", "Version"],
-    ["release", "Release"],
-    ["executors", "Executors"],
+  fleet: [
+    ["name", "Node"],
+    ["status", "Status"],
     ["models", "Models"],
-    ["load", "Load"],
+    ["version", "Version"],
   ],
-  workerJobs: [
+  jobs: [
+    ["dir", "Direction"],
     ["jobId", "Job"],
     ["type", "Type"],
-    ["owner", "From"],
+    ["peer", "Peer"],
     ["repoId", "Repo"],
     ["status", "Status"],
-    ["created", "Created"],
-    ["started", "Started"],
-    ["finished", "Finished"],
-    ["error", "Error"],
-  ],
-  delegatedJobs: [
-    ["jobId", "Job"],
-    ["type", "Type"],
-    ["target", "To"],
-    ["repoId", "Repo"],
-    ["sent", "Sent"],
-    ["status", "Last seen status"],
-    ["seen", "Seen"],
-    ["branch", "Applied branch"],
+    ["when", "When"],
+    ["detail", "Detail"],
   ],
   progress: [
     ["name", "Node"],
@@ -497,90 +691,47 @@ const JOB_TYPES =
 
 /**
  * Every tooltip on the page, in one place for review. Table scopes match
- * COLUMNS; `self` is keyed by selfRows label; `page` and `dialog` are named by
- * data-help="scope.key" attributes in index.html.
+ * COLUMNS; `page` and `dialog` are named by data-help="scope.key" attributes
+ * in index.html.
  * @type {Record<string, Record<string, string>>}
  */
 export const HELP = {
   page: {
     updated:
       "Time of the last successful refresh. The page refreshes every 3 s while this tab is visible.",
+    summary:
+      "Nodes online and offline (this node counts as online) and the jobs running on the online ones.",
     refresh: "Fetch status, nodes and jobs now.",
     checkUpdates:
-      "Ask GitHub for the newest release now. The upgrade badge otherwise rechecks only every 6 hours.",
+      "Ask GitHub for the newest release now. The upgrade banner otherwise rechecks only every 6 hours.",
     upgradeAll:
       "Upgrade every eligible paired node to the newest signed release, then this node last. You confirm in a dialog first.",
-    upgradeSelf:
-      "Upgrade only this node to the newest signed release. The daemon restarts and this page reloads when it is back.",
     progress:
       "The upgrade rollout this node ran. 'Last rollout' means it has finished; that record may be days old.",
-    self: "The daemon serving this dashboard.",
-    models:
-      "Models in this node's catalog, advertised to peers so they can delegate jobs that name one.",
-    nodes:
-      "Devices paired with this node. On each refresh this node says hello to every one it has an address for; live details need a successful hello.",
-    workerJobs: "Jobs this node ran for peers.",
-    delegatedJobs: "Jobs this node sent to peers.",
+    fleet:
+      "This node and the devices paired with it. On each refresh this node says hello to every peer it has an address for; live details need a successful hello.",
+    jobs: "Jobs in both directions. In = a peer sent it to this node, which ran it. Out = this node sent it to a peer. Both lists are kept in memory only and reset when the daemon restarts. Out jobs include only delegations made through the daemon's HTTP MCP endpoint; the homefleet-mcp-stdio shim keeps its own registry, which does not appear here.",
   },
-  self: {
-    Name: "Name this node advertises to peers (node.name in config, or the hostname).",
-    "Device ID":
-      "This node's identity: the SHA-256 fingerprint of its certificate. Peers pin it when they pair.",
-    Platform: "Operating system the daemon runs on.",
-    Version:
-      "daemon = installed HomeFleet release; protocol = version of the peer-to-peer protocol (HFP) it speaks.",
-    Ports:
-      "HFP = peer-to-peer port, open to the LAN; MCP = tools endpoint for local agents; control = this dashboard and the CLI. MCP and control are localhost only.",
-    Roles:
-      "Work this node accepts from peers, derived from its executors: inference (agent jobs: recon, write) and execution (command jobs).",
-    Executors:
-      "Job runners enabled in config (executors.*). All are off by default.",
-    Load: "Jobs running now / maxConcurrentJobs. At the limit, new jobs are refused as BUSY.",
-  },
-  models: {
-    id: "Model ID as the model server knows it; delegated jobs name this ID.",
-    label: "Optional friendly name from the catalog.",
+  fleet: {
+    name: "The node's name. Its device ID (the pinned certificate fingerprint), address and enabled executors are in the tooltip on the name; this node shows its platform and ports under the name, a peer its address.",
     status:
-      "Checked once at daemon startup: ok = the model server lists it; not_served = the server answered but does not list it (typo or drift); unreachable = no endpoint, or the probe failed. Restart the daemon to re-check.",
-  },
-  nodes: {
-    name: "Name the peer advertised when it paired.",
-    deviceId:
-      "Start of the peer's device ID (its pinned certificate fingerprint).",
-    endpoint:
-      "Last-known host:port, from LAN discovery or the known-nodes file. A dash means no address is known.",
-    reachable:
-      "yes = a hello to the peer just succeeded. no = no known address, or the hello failed or timed out (asleep, offline, wrong identity). The columns to the right need yes.",
+      "idle (with the node's job limit) or 'N of M busy' = running jobs out of maxConcurrentJobs. offline = no hello answered: no known address, or the hello failed or timed out (asleep, wrong identity). A model pill means a catalog entry failed its startup check: unreachable = no endpoint or the probe failed; not served = the server answered but does not list it.",
+    models:
+      "The node's model catalog in its own order, advertised so peers can delegate jobs that name a model. Checked once at daemon startup; restart the daemon to re-check.",
     version:
-      "Peer's daemon version. '(differs from ours)' = not the version this node runs. '⬆ X available' = this node can push that signed release to it (the peer has upgrade.allowRemote on and is older).",
-    release:
-      "Start of the sha256 of the release tarball the peer runs: it tells two builds of one version apart. A dash means the peer does not report it (older, or installed by hand).",
-    executors: "Job runners the peer has enabled.",
-    models:
-      "Peer's catalog, each with its startup check: ok, not_served or unreachable (see This node's Catalog status). Amber when any is not ok; no status = older peer.",
-    load: "Peer's running jobs / its maxConcurrentJobs.",
+      "The installed daemon version. An arrow means this node can push that signed release (the node is older and has remote upgrades on). 'differs from ours' = not the version this node runs. The grey hash tells two builds of one version apart.",
   },
-  workerJobs: {
+  jobs: {
+    dir: "in = a peer sent the job here; out = this node sent it to a peer.",
     jobId: "Start of the job ID.",
     type: JOB_TYPES,
-    owner: "Peer that sent the job.",
+    peer: "The peer that sent the job (in) or that it was sent to (out).",
     repoId: "Repository the job works on.",
-    status: "queued, running, succeeded, failed or canceled.",
-    created: "When the job arrived.",
-    started: "When it began running.",
-    finished: "When it ended.",
-    error: "Error code, when the job failed.",
-  },
-  delegatedJobs: {
-    jobId: "Start of the job ID.",
-    type: JOB_TYPES,
-    target: "Peer the job was sent to.",
-    repoId: "Repository the job works on.",
-    sent: "When this node sent it.",
     status:
-      "Last status an MCP tool (job_status / job_result) saw; not live. queued until one checks.",
-    seen: "When that status was seen.",
-    branch: "Local branch the job's changes were applied to, once applied.",
+      "queued, running, succeeded, failed or canceled. For out jobs it is the last status an MCP tool (job_status / job_result) saw, not live; queued until one checks.",
+    when: "When the job arrived (in) or was sent (out). The tooltip adds start and finish for in jobs.",
+    detail:
+      "Error code for a failed in job; the applied branch for an out job.",
   },
   progress: {
     name: "Node in the rollout. Peers go one at a time; this node goes last.",
