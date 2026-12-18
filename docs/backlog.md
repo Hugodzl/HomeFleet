@@ -256,6 +256,21 @@ and making reuse visible in the job result so it's never silent.
 - Start progress polling for a rollout begun from the CLI or another tab.
 - Match the progress record by the returned rollout id instead of `startedAt`.
 
+### Dashboard redesign: follow-ups from the v0.8.3 re-review
+
+Both are nits from the v0.8.3 review of the dashboard redesign (PR 51).
+Neither is a hole: `api.js` still refuses any POST path it doesn't list.
+
+- The v0.8.3 release notes' list of removed information omits the protocol
+  version. The old "This node" card showed it (`· protocol N`); the page
+  shows it nowhere now. Add it to the list in `docs/releases/v0.8.3.md`, or
+  bring it back (the tooltip that now holds the executors would fit).
+- `assets.scan.test.ts` misses `globalThis['fetch'](p, { method: 'DELETE' })`:
+  the scan blanks the string, so `fetch(` never appears. Its `//` string and
+  comment stripping also mishandles some cases (`const a = '//'; ...` hides
+  the rest of the line). Harden the bare-identifier check, or scan for
+  computed access to `fetch` and `globalThis`/`window`.
+
 ### Flaky Windows test: oversized-body 413 in `mcp/http-transport.test.ts`
 
 **Fixed in v0.5.5:** the test now sends only the headers of the oversized request (the content-length fast path refuses on the declared size), so there is no unread body for the server's close to reset.
