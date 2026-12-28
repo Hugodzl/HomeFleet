@@ -25,8 +25,8 @@
   "dependencies": {
     "@homefleet/executors": "workspace:*",
     "@homefleet/protocol": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@peculiar/asn1-schema": "^3.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@peculiar/asn1-schema": "^3.1.1",
     "@peculiar/x509": "^3.1.0",
     "asn1js": "^4.1.0",
     "bonjour-service": "^1.4.4",
